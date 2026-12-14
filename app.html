@@ -688,26 +688,28 @@ function genSample() {
 const RULES = [
   { id: 'A1', kind: 'Adjustment', name: 'Owner compensation to market', logic: 'TTM officer/owner compensation less market replacement cost (setting). Add back excess; deduct shortfall.' },
   { id: 'A2', kind: 'Adjustment', name: 'Litigation & transaction costs', logic: 'OpEx/COGS lines whose description matches litigation, dispute, settlement, sell-side, transaction advisory or QoE terms. Add back.' },
-  { id: 'A3', kind: 'Adjustment', name: 'One-time operating items', logic: 'Lines matching severance, write-off, impairment, relocation, one-time or non-recurring, not already captured by A2. Add back.' },
+  { id: 'A3', kind: 'Adjustment', name: 'One-time operating items', logic: 'Lines matching severance, write-off, impairment, relocation, one-time or non-recurring, not already captured by A2 or A8. Add back.' },
   { id: 'A4', kind: 'Adjustment', name: 'Owner personal expenses', logic: 'Lines matching personal, country club, golf club, boat or vacation terms. Add back.' },
   { id: 'A5', kind: 'Adjustment', name: 'Related-party rent to market', logic: 'Rent paid to a listed related party less market rent (setting). A below-market lease produces a deduction.' },
   { id: 'A6', kind: 'Adjustment', name: 'Non-operating income', logic: 'All Other Income lines in the TTM (credits, refunds, asset-sale gains) are removed from EBITDA.' },
+  { id: 'A8', kind: 'Adjustment', name: 'Operating costs described as one-time', logic: 'Ledger cost lines described as an inventory or bad-debt write-off or write-down, or storm or weather damage. Listed as a possible add-back but not added back: these are usually normal operating costs. The deal team can approve it with support.' },
   { id: 'A7', kind: 'Adjustment', name: 'Revenue cut-off reversal', logic: 'Invoices dated in the last 3 days of the TTM that are reversed by a same-customer, same-amount credit memo within 30 days after period end. Deduct.' },
   { id: 'R01', kind: 'Flag', name: 'Customer concentration', logic: 'Top customer share of TTM revenue. Medium above 15%, high above 25%.' },
   { id: 'R02', kind: 'Flag', name: 'DSO deterioration', logic: 'Latest DSO (AR / trailing-3-month revenue x 91) vs the same month a year earlier. Medium above +7 days, high above +15.' },
   { id: 'R03', kind: 'Flag', name: 'Gross margin volatility', logic: 'TTM months whose gross margin is more than 4 points from the TTM average. High above 8 points.' },
   { id: 'R04', kind: 'Flag', name: 'Quarter-end revenue loading', logic: 'Share of a quarter-end month\'s invoicing dated in its last 3 days, vs the even-spread share. Medium above 2.0x, high above 3.0x.' },
-  { id: 'R05', kind: 'Flag', name: 'Benford first-digit test', logic: 'Mean absolute deviation of first digits of COGS/OpEx lines vs Benford. Nigrini bands: 0.012 marginal (low), 0.015 nonconforming (medium).' },
+  { id: 'R05', kind: 'Flag', name: 'Benford first-digit test', logic: 'Mean absolute deviation of first digits of COGS/OpEx lines vs Benford, run when there are at least 300 cost lines. Nigrini bands: 0.012 marginal (low), 0.015 nonconforming (medium).' },
   { id: 'R06', kind: 'Flag', name: 'Entries just below approval limit', logic: 'COGS/OpEx lines between 95% and 100% of the approval limit. Medium at 5 or more; high when one counterparty has 8 or more.' },
   { id: 'R07', kind: 'Flag', name: 'Round-dollar entries', logic: 'Share of COGS/OpEx lines of $1,000+ that are exact thousands. Low above 5%, medium above 10%.' },
   { id: 'R08', kind: 'Flag', name: 'Weekend manual entries', logic: 'Manual journal entries dated on a Saturday or Sunday. Medium at 3 or more.' },
   { id: 'R09', kind: 'Flag', name: 'Possible duplicate payments', logic: 'Same counterparty and same amount within 7 days in COGS/OpEx. Medium when any pair exists.' },
-  { id: 'R10', kind: 'Flag', name: 'Debt tie-out exceptions', logic: 'Lender confirmations that disagree with the balance sheet beyond tolerance, or are missing from it. High.' },
+  { id: 'R10', kind: 'Flag', name: 'Debt tie-out exceptions', logic: 'Lender confirmations that disagree with the balance sheet by more than the tie-out tolerance in Firm Settings, or debt a lender confirms that the balance sheet does not record: High. A balance sheet debt line with no lender confirmation: Medium.' },
   { id: 'R11', kind: 'Flag', name: 'AR growing faster than revenue', logic: 'Year-over-year AR growth minus TTM revenue growth. Medium above 10 points, high above 25.' },
   { id: 'R12', kind: 'Flag', name: 'Related-party activity', logic: 'Any TTM ledger activity with a listed related party. Low (disclosure item).' },
   { id: 'R13', kind: 'Flag', name: 'NWC below peg', logic: 'Latest NWC more than 5% below the peg. Medium.' },
   { id: 'R14', kind: 'Flag', name: 'Revenue cut-off', logic: 'Fires when A7 finds reversed period-end invoices. High.' },
-  { id: 'R15', kind: 'Flag', name: 'Non-operating income in reported EBITDA', logic: 'Fires when A6 finds Other Income inside reported EBITDA. Low.' }
+  { id: 'R15', kind: 'Flag', name: 'Non-operating income in reported EBITDA', logic: 'Fires when A6 finds Other Income inside reported EBITDA. Low.' },
+  { id: 'R16', kind: 'Flag', name: 'Possible add-backs that read as operating costs', logic: 'Fires when A8 finds write-offs or storm damage among ledger costs. Low: they are left in EBITDA unless the deal team approves them.' }
 ];
 
 function analyze(D, S, dec) {
@@ -764,11 +766,18 @@ function analyze(D, S, dec) {
   legal.forEach(r => used.add(r.entry_id));
   if (legal.length) adj.push({ id: 'A2', basis: 'Management', amount: sum(legal, r => r.amount), evidence: ev(legal),
     note: `${legal.length} line${legal.length > 1 ? 's' : ''} tied to a dispute, settlement or the sale process.` });
-  const ONE = /severance|write-off|write off|impairment|relocation|one-time|non-recurring|storm damage/i;
+  /* inventory and bad-debt write-offs and storm or weather damage are normal costs of running most businesses: they are
+     listed as possible add-backs (A8) for the deal team to approve with support, not added back automatically */
+  const OPCOST = /inventor\w*|stock|obsolete|obsolescence|shrink\w*|bad debts?|doubtful|uncollect\w*|receivables?|storm|weather|hail|wind|freeze/i;
+  const opc = tE.filter(r => isCost(r) && /write-?\s?off|write-?\s?down|storm|weather damage|hail damage/i.test(r.description) && OPCOST.test(r.description) && !used.has(r.entry_id));
+  opc.forEach(r => used.add(r.entry_id));
+  const ONE = /severance|write-off|write off|impairment|relocation|one-time|non-recurring/i;
   const one = tE.filter(r => isCost(r) && ONE.test(r.description) && !used.has(r.entry_id));
   one.forEach(r => used.add(r.entry_id));
   if (one.length) adj.push({ id: 'A3', basis: 'Management', amount: sum(one, r => r.amount), evidence: ev(one),
     note: `${one.length} line${one.length > 1 ? 's' : ''} described as severance, write-off or otherwise non-recurring.` });
+  if (opc.length) adj.push({ id: 'A8', basis: 'Diligence', amount: sum(opc, r => r.amount), evidence: ev(opc), proposedOnly: true,
+    note: `${opc.length} line${opc.length > 1 ? 's' : ''} described as an inventory or bad-debt write-off, or storm or weather damage. These are usually normal operating costs, so they are not added back unless the deal team approves them with support.` });
   const PERS = /personal|country club|golf club|boat|vacation/i;
   const pers = tE.filter(r => r.category === 'OpEx' && PERS.test(r.description) && !used.has(r.entry_id));
   pers.forEach(r => used.add(r.entry_id));
@@ -794,7 +803,7 @@ function analyze(D, S, dec) {
   if (cutoffPairs.length) adj.push({ id: 'A7', basis: 'Diligence', amount: -sum(cutoffPairs, p => p[0].amount), evidence: ev(cutoffPairs.flat()),
     note: `${cutoffPairs.length} invoice${cutoffPairs.length > 1 ? 's' : ''} booked in the final 3 days and reversed after period end.` });
 
-  adj.forEach(a => { a.title = RULES.find(r => r.id === a.id).name; a.accepted = dec['adj:' + a.id] !== undefined ? !!dec['adj:' + a.id] : true; a.amount = r2(a.amount); });
+  adj.forEach(a => { a.title = RULES.find(r => r.id === a.id).name; a.accepted = dec['adj:' + a.id] !== undefined ? !!dec['adj:' + a.id] : !a.proposedOnly; a.amount = r2(a.amount); });
   const adjTotal = sum(adj.filter(a => a.accepted), a => a.amount);
   const adjEBITDA = T.EBITDA + adjTotal;
 
@@ -944,10 +953,14 @@ function analyze(D, S, dec) {
   { const rpE = tE.filter(isRP);
     flag('R12', rpE.length ? 'Low' : null, fmtUSD(sum(rpE, r => r.amount)),
       rpE.length ? `${rpE.length} TTM lines with ${[...new Set(rpE.map(r => r.counterparty))].join(' and ')}, totaling ${fmtUSD(sum(rpE, r => r.amount))}.` : 'No activity with listed related parties.'); }
-  flag('R13', delivered < peg * 0.95 ? 'Medium' : null, (delivered >= peg ? '+' : '') + pctS(peg ? delivered / peg - 1 : 0),
+  /* below the peg by more than 5% of its size: measured as a shortfall, so a negative peg (negative working capital) works too */
+  const pegGap = delivered - peg, pegRel = peg ? pegGap / Math.abs(peg) : null;
+  flag('R13', (peg ? pegGap < -0.05 * Math.abs(peg) : delivered < 0) ? 'Medium' : null, pegRel == null ? 'n/a' : (pegRel >= 0 ? '+' : '') + pctS(pegRel),
     `NWC at ${monthLabel(last)} is ${fmtUSD(delivered)} against a ${pegN}-month peg of ${fmtUSD(peg)}.`);
   { const a = adj.find(x => x.id === 'A7');
     flag('R14', a ? 'High' : null, a ? fmtUSD(-a.amount) : fmtUSD(0), a ? a.note + ' TTM revenue is overstated by the same amount.' : 'No period-end invoices were reversed after close.', a ? a.evidence : []); }
+  { const a = adj.find(x => x.id === 'A8');
+    flag('R16', a ? 'Low' : null, a ? fmtUSD(a.amount) : fmtUSD(0), a ? `${a.note} ${a.accepted ? 'The deal team has approved it.' : 'Not added back.'}` : 'No write-offs or storm damage among the ledger costs.', a ? a.evidence : []); }
   { const a = adj.find(x => x.id === 'A6');
     flag('R15', a ? 'Low' : null, a ? fmtUSD(-a.amount) : fmtUSD(0), a ? a.note : 'Reported EBITDA contains no other income.', a ? a.evidence : []); }
 
@@ -1266,7 +1279,7 @@ function docFromPdfItems(name, pagesItems) {
         const t = A.cp[0].text + (/-$/.test(A.cp[0].text) ? '' : ' ') + C.cp[0].text; B.cp.push({ x: Math.min(A.cp[0].x, C.cp[0].x), x2: Math.max(A.cp[0].x2, C.cp[0].x2), text: t }); A.cp = []; C.cp = []; k += 2; continue; }
       if (A.cp.length >= 2 && /[-–]$/.test(A.cp[A.cp.length - 1].text) && frag(B) && ov(A.cp[A.cp.length - 1], B.cp[0])) { const c = A.cp[A.cp.length - 1]; c.text += B.cp[0].text; c.x2 = Math.max(c.x2, B.cp[0].x2); B.cp = []; k++; } }
     /* each cell keeps its horizontal center, so a chart's labels can be matched to the period printed below them */
-    lines.forEach(l => { l.cells = l.cp.map(c => c.text); l.text = l.cells.join('  '); l.cx = l.cp.map(c => Math.round((c.x + c.x2) * 5) / 10); });
+    lines.forEach(l => { l.cells = l.cp.map(c => c.text); l.text = l.cells.join('  '); l.cx = l.cp.map(c => Math.round((c.x + c.x2) * 5) / 10); l.cxr = l.cp.map(c => [Math.round(c.x), Math.round(c.x2)]); });
     for (let k = lines.length - 1; k >= 0; k--) if (!lines[k].cp.length) lines.splice(k, 1);
     lines.forEach(l => delete l.cp);
     lines.forEach((l, i) => l.n = i + 1);
@@ -1510,6 +1523,7 @@ const MET = [
   ['operatingIncome', /^(total )?operating income( \(loss\))?$|^income( \(loss\))? from operations$/, false],
   ['cfo', /^(net )?cash (flows? )?(provided by|from|generated (by|from)|provided by \(used in\)|from \(used in\)|\(used in\) provided by) operating activities$|^cash flows? from operations$|^(net )?operating cash flows?$|^cash (generated )?from operations$/, false],
   ['capex', /^(total )?(capital expenditures?|capex)( \(capex\))?$|^(purchases?|acquisitions?|additions?|payments?|investments?|expenditures?)( related)? (to |of |for |in )?(property|premises|fixed assets|capital assets|pp&e|ppe|plant)\b/, false],
+  ['endCash', /^(?:cash(?: and (?:cash )?equivalents)?|cash and equivalents),? (?:at )?(?:the )?end of (?:the )?(?:year|period)$|^ending cash(?: balance)?$|^cash(?: and (?:cash )?equivalents)?,? ending$/, false],
   ['nwcChange', /^(\(increase\) decrease|increase \(decrease\)|decrease \(increase\)|\(increase\)\/decrease|change|changes|investment) in (net )?(operating )?working capital$|^(net )?working capital (change|investment)$|^(change|\(increase\) decrease|increase) in nwc$/, false]
 ];
 const metricOf = (label, pct) => { const l = normLabel(label); let m = MET.find(([, re, p]) => p === pct && re.test(l));
@@ -1603,7 +1617,32 @@ function hdrCell(c) {
   t = t.replace(/^(FY|CY)\s+'?(\d{2}|\d{4})\b/i, '$1$2');
   return t;
 }
+/* one way to write each column: "Six months ended June 30, 2025", "1H25", "H1 2025", "6M Jun-25", "Jun-25 YTD" and
+   "Q2 YTD 2025" all become "YTD Jun-25"; "YTD 2025" becomes "YTDY 2025" (year to date, month not given); "Twelve months
+   ended June 30, 2026" becomes "LTM Jun-26"; "Year ended December 31, 2025" and "Fiscal Year 2025" become "FY2025";
+   "2025 Actual" becomes "2025A" and "2026 Budget" (or Forecast, Projected, Plan, Estimate) "2026E" */
+function canonHdr(c) {
+  let t = String(c == null ? '' : c).replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim(); let m;
+  const MO = '(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?';
+  const yy = y => y.length === 2 ? '20' + y : y; const MN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const tok = (mo, y) => MN[MON.indexOf(mo.slice(0, 3).toLowerCase())] + '-' + yy(y).slice(2); const byN = (n, y) => MN[n - 1] + '-' + yy(y).slice(2);
+  const NW = { one: 1, three: 3, six: 6, nine: 9, twelve: 12 };
+  if ((m = t.match(new RegExp('^(three|six|nine|twelve|one|3|6|9|12)[- ]months?(?: period)? (?:ended|ending|to|through|thru) ' + MO + '(?: \\d{1,2})?,? ((?:19|20)\\d{2})$', 'i')))) { const n = NW[m[1].toLowerCase()] || +m[1]; return (n === 12 ? 'LTM ' : 'YTD ') + tok(m[2], m[3]); }
+  if ((m = t.match(new RegExp('^(?:fiscal )?(?:years?|fy) (?:ended|ending) ' + MO + '(?: \\d{1,2})?,? ((?:19|20)\\d{2})$', 'i')))) return 'FY' + m[2];
+  if ((m = t.match(/^fiscal(?: year)? '?((?:19|20)\d{2}|\d{2})$/i))) return 'FY' + yy(m[1]);
+  if ((m = t.match(new RegExp('^(?:ytd|year[- ]to[- ]date)\\s*' + MO + "[-' ]?(\\d{2}|\\d{4})$", 'i')))) return 'YTD ' + tok(m[1], m[2]);
+  if ((m = t.match(new RegExp('^' + MO + "[-' ]?(\\d{2}|\\d{4}) (?:ytd|year[- ]to[- ]date)$", 'i')))) return 'YTD ' + tok(m[1], m[2]);
+  if ((m = t.match(/^(?:ytd|year[- ]to[- ]date) '?((?:19|20)\d{2}|\d{2})$/i)) || (m = t.match(/^'?((?:19|20)\d{2}) (?:ytd|year[- ]to[- ]date)$/i))) return 'YTDY ' + yy(m[1]);
+  if ((m = t.match(/^(?:([12])h|h([12])) ?'?((?:19|20)\d{2}|\d{2})$/i)) || (m = t.match(/^(?:([12])h|h([12]))((?:19|20)\d{2}|\d{2})$/i))) return (m[1] || m[2]) === '1' ? 'YTD ' + byN(6, m[3]) : 'INT2H ' + yy(m[3]);
+  if ((m = t.match(new RegExp('^([369])m ' + MO + "[-' ]?(\\d{2}|\\d{4})$", 'i')))) return 'YTD ' + tok(m[2], m[3]);
+  if ((m = t.match(/^([369])m ?'?((?:19|20)\d{2}|\d{2})$/i))) return 'YTD ' + byN(+m[1], m[2]);
+  if ((m = t.match(/^q([1-3]) ytd '?((?:19|20)\d{2}|\d{2})$/i))) return 'YTD ' + byN(+m[1] * 3, m[2]);
+  if ((m = t.match(/^'?((?:19|20)\d{2}) (?:actuals?|historical|audited|reviewed)$/i)) || (m = t.match(/^(?:actuals?|historical) '?((?:19|20)\d{2})$/i))) return m[1] + 'A';
+  if ((m = t.match(/^'?((?:19|20)\d{2}) (?:budget|forecast|projected|projection|plan|estimated?|est\.?|outlook)$/i)) || (m = t.match(/^(?:budget|forecast|projected|projection|plan|estimated?|est\.?|outlook) '?((?:19|20)\d{2})$/i))) return m[1] + 'E';
+  return t;
+}
 function headerPeriods(cells, projCtx) {
+  { const cc = cells.map(canonHdr); if (cc.some((c, i) => c !== String(cells[i] == null ? '' : cells[i]).replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim())) { const r = headerPeriodsRaw(cc.map(hdrCell), projCtx) || headerPeriodsRaw(cc, projCtx); if (r) return r; } }
   { const hc = cells.map(hdrCell); if (hc.some((c, i) => c !== String(cells[i]).trim())) { const r = headerPeriodsRaw(hc, projCtx); if (r) return r; } }
   return headerPeriodsRaw(cells, projCtx);
 }
@@ -1622,10 +1661,17 @@ function headerPeriodsRaw(cells, projCtx) {
   const out = []; let other = 0;
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i].replace(/[,:;]$/, ''); let m;
-    if (/^(LTM|TTM)$/i.test(t)) {
-      let lab = t.toUpperCase(); const nx = toks[i + 1];
-      if (nx && /^([A-Za-z]{3}[-' ]?\d{2,4}|\d{1,2}\/\d{1,2}\/\d{2,4}|Q[1-4][-' ]?\d{2,4})$/.test(nx)) { lab += ' ' + nx; i++; }
-      out.push({ key: 'LTM', label: lab, type: 'H' });
+    if (/^(YTDY|INT2H)$/.test(t) && /^(19|20)\d{2}$/.test(toks[i + 1] || '')) { const yr = +toks[i + 1];
+      out.push(t === 'YTDY' ? { key: 'YTD' + yr, label: 'YTD ' + yr, type: 'YTD', date: String(yr) } : { key: 'H2' + yr, label: 'H2 ' + yr, type: 'INT', date: yr + '-12' }); i++;
+    } else if (/^YTD$/i.test(t) && toks[i + 1] && (m = toks[i + 1].replace(/[,:;]$/, '').match(/^([A-Za-z]{3})[a-z]*\.?[-' ]?(\d{2}|\d{4})$/)) && MON.indexOf(m[1].slice(0, 3).toLowerCase()) >= 0) {
+      /* a year-to-date column ("YTD Jun-25"): kept apart from the statements, used to check that LTM cross-foots */
+      const yr = m[2].length === 2 ? 2000 + +m[2] : +m[2]; const mo = MON.indexOf(m[1].slice(0, 3).toLowerCase()) + 1;
+      out.push({ key: 'YTD' + yr + '-' + String(mo).padStart(2, '0'), label: t.toUpperCase() + ' ' + toks[i + 1], type: 'YTD', date: yr + '-' + String(mo).padStart(2, '0') }); i++;
+    } else if (/^(LTM|TTM)$/i.test(t)) {
+      let lab = t.toUpperCase(); const nx = toks[i + 1]; let dt = null;
+      if (nx && /^([A-Za-z]{3}[-' ]?\d{2,4}|\d{1,2}\/\d{1,2}\/\d{2,4}|Q[1-4][-' ]?\d{2,4})$/.test(nx)) { lab += ' ' + nx; i++;
+        const mm = nx.match(/^([A-Za-z]{3})[-' ]?(\d{2}|\d{4})$/); if (mm && MON.indexOf(mm[1].toLowerCase()) >= 0) dt = (mm[2].length === 2 ? 2000 + +mm[2] : +mm[2]) + '-' + String(MON.indexOf(mm[1].toLowerCase()) + 1).padStart(2, '0'); }
+      out.push({ key: 'LTM', label: lab, type: 'H', ...(dt ? { date: dt } : {}) });
     } else if ((m = t.match(/^(?:FY|CY)?'?(19\d{2}|20\d{2})([AEPFB]|PF)?$/i)) || (m = t.match(/^FY'?(\d{2})([AEPFB]|PF)?$/i))) {
       const yr = m[1].length === 2 ? 2000 + +m[1] : +m[1]; const suf = (m[2] || '').toUpperCase();
       const type = suf === 'A' ? 'H' : suf ? 'P' : (projCtx ? 'P' : 'H');
@@ -1665,9 +1711,11 @@ function parseRow(cells, n) {
   else if (v.length === n + 1 && n >= 1 && /^\d{1,2}(\.\d)?$|^[a-z]$/i.test(String(v[0].raw).trim()) && v.slice(1).some(x => Math.abs(x.v) >= 100)) v.shift();
   /* a label that runs straight into its first number ("Depreciation and amortization 120     140") */
   if (v.length === n - 1) { const mm = lab.match(/^(.*[A-Za-z)])\s+(\(?-?\$?[\d,]+(?:\.\d+)?\)?-?)$/); if (mm && parseNum(mm[2])) { lab = mm[1]; v = [parseNum(mm[2]), ...v]; } }
-  if (v.length !== n) { const np = v.filter(x => !x.pct); if (np.length === n) v = np; else return null; }
+  if (v.length !== n) { const np = v.filter(x => !x.pct); if (np.length === n) v = np;
+    else if (v.length >= 1 && v.length < n && v.every(x => x.pct || x.dash)) { const k = v.length; v = [...Array(n - k).fill({ v: null, dash: true, raw: '' }), ...v]; v.padded = k; }
+    else return null; }
   lab = lab.replace(/^\(?(?:\d{1,2}|[a-h]|[ivx]{1,4})[.)]\s+(?=[A-Za-z])/i, '');
-  return { label: lab, values: v.map(x => x.v), scales: v.map(x => x.scale || null), dash: v.map(x => !!x.dash), pct: v.some(x => x.pct) && v.every(x => x.pct || x.dash) };
+  return { label: lab, padded: v.padded || 0, values: v.map(x => x.v), scales: v.map(x => x.scale || null), dash: v.map(x => !!x.dash), decs: v.map(x => { const m = String(x.raw == null ? '' : x.raw).match(/\.(\d+)/); return m ? m[1].length : 0; }), pct: v.some(x => x.pct) && v.every(x => x.pct || x.dash) };
 }
 
 function mergeCells(cells) {
@@ -1824,8 +1872,39 @@ function tablesFromLines(lines, ctx, out) {
       const row = { label: name, values: vs.map(v => v.scale ? v.v * v.scale / (units || 1) : v.v), scales: vs.map(() => null), pct: vs.every(v => v.pct || v.dash) && vs.some(v => v.pct), src: t.rows[0].src, srcs: t.rows.map(r => r.src), text: t.head };
       row.metric = metricOf(name, row.pct) || (row.pct ? null : null); b.rows.push(row); });
     out.blocks.push(b); };
-  let lastRow = null, prevCells = null;
+  let lastRow = null, prevCells = null, prevLn = null;
+  /* a two-line header: "Year ended December 31, | Six months ended June 30," over "2024  2025  2025  2026", or "Actual |
+     Projected" over the years. Each column takes the label above it that starts at or before its right edge. */
+  const twoLine = (up, ln) => { if (!up || !up.cxr || !ln.cxr || up.cxr.length !== up.cells.length || ln.cxr.length !== ln.cells.length) return null;
+    const cs = ln.cells.map((t, i) => ({ text: t, x: ln.cxr[i][0], x2: ln.cxr[i][1] })).filter(c => String(c.text || '').trim()), us = up.cells.map((t, i) => ({ text: t, x: up.cxr[i][0], x2: up.cxr[i][1] })).filter(c => String(c.text || '').trim());
+    if (cs.length < 2 || !us.length || us.length >= cs.length + 1) return null;
+    if (!cs.every(c => /^(?:FY|CY)?'?(?:(?:19|20)\d{2}|\d{2})[AEPFB]?$/i.test(String(c.text).trim()) || /^[A-Za-z]{3}[-' ]?\d{2,4}$/.test(String(c.text).trim()))) return null;
+    if (!us.some(u => /actual|historical|projected|projection|forecast|budget|plan|estimate|year|months|ytd|year[- ]to[- ]date|ltm|ttm|fiscal|interim|half|quarter/i.test(u.text))) return null;
+    /* each label spans a run of neighboring columns, in order. Every way of splitting the columns into runs is tried
+       (columns before the first label may have none), and the split where each label sits best over its run is kept:
+       centered over it, or starting at its left edge */
+    /* a column's area runs from one column width left of its right edge (figures are right-aligned) to that edge */
+    const r2 = cs.map(c => c.x2); const cw = cs.length > 1 ? (r2[r2.length - 1] - r2[0]) / (cs.length - 1) : (cs[0].x2 - cs[0].x) * 2;
+    const m = us.length, n = cs.length; const cands = [];
+    const costs = { center: (u, a, b) => Math.abs((u.x + u.x2) / 2 - (r2[a] - cw + r2[b]) / 2), left: (u, a, b) => Math.abs(u.x - (r2[a] - cw)) };
+    Object.values(costs).forEach(cost => { const go = (k, start, acc, parts) => { if (k === m) { if (start === n) cands.push({ acc, parts: parts.slice() }); return; }
+      for (let end = start; end <= n - (m - k); end++) { parts.push([start, end]); go(k + 1, end + 1, acc + cost(us[k], start, end), parts); parts.pop(); } };
+      for (let pre = 0; pre <= n - m; pre++) go(0, pre, pre * cw * 0.5, []); });
+    cands.sort((a, b) => a.acc - b.acc);
+    const yrs = cs.map(c => String(c.text).trim());
+    const read = c => { const lab = cs.map((x, i) => { const k = c.parts.findIndex(([a, b]) => i >= a && i <= b); return k >= 0 ? String(us[k].text).replace(/[,:]\s*$/, '').trim() : ''; });
+      const r = headerPeriodsRaw(yrs.map((y, i) => lab[i] ? canonHdr(lab[i] + ' ' + y) : y), false); return r && r.length === n ? r : null; };
+    /* the best split that gives a possible set of periods (no two columns the same period) */
+    let pick = null, alt = null;
+    for (const c of cands) { const r = read(c); if (!r) continue; if (!pick) { pick = { c, r }; continue; }
+      if (r.map(p => p.key).join() !== pick.r.map(p => p.key).join()) { alt = { c, r }; break; } }
+    if (!pick) return null;
+    /* two readings that fit almost as well: say so, so the deal team confirms the columns */
+    if (alt && alt.c.acc <= pick.c.acc * 1.5 + cw * 0.1) pick.r.alt = alt.r;
+    if (pick.r.alt) out.facts.push({ kind: 'hdrTwoWays', periods: pick.r, alt: pick.r.alt, text: `The column headings "${us.map(u => u.text).join(' | ')}" over "${yrs.join(' ')}" could be read as ${pick.r.map(p => p.label || p.key).join(', ')} or as ${alt.r.map(p => p.label || p.key).join(', ')}. The first reading is used; confirm which columns are actual.`, src: ln.src });
+    return pick.r; };
   lines.forEach(ln => {
+    const pLn = prevLn; prevLn = ln;
     const cells = mergeCells(ln.cells);
     if (!cells.length) return;
     const near = recent.join(' ');
@@ -1844,12 +1923,16 @@ function tablesFromLines(lines, ctx, out) {
     { const sh = sidewaysHeader(cells); if (sh) { use(ln); side = { ...sh, rows: [], near: near + ' ' + (ctx.title || ''), head: cells.join(' '), src: ln.src, proj: ctx.proj || PROJ_CTX.test(near) }; block = null; return; } }
     /* a sentence on a line of its own ("LTM Jun-26 revenue was $46.2 million.") is prose, never a table's column headings */
     const sentenceLine = cells.length === 1 && /[.!?]["”)]?$/.test(txt) && txt.split(/\s+/).length >= 5;
-    let hp = sentenceLine ? null : monthlyPeriods(cells) || headerPeriods(cells, ctx.proj || PROJ_CTX.test(near)) || columnPeriods(cells, ctx.proj || PROJ_CTX.test(near), near + ' ' + (ctx.title || '')) || singlePeriod(cells) || amountHeader(cells, near + ' ' + (ctx.bsHint || '') + ' ' + (ctx.title || ''));
+    /* a page that mentions projections does not make a historical table projected: the table's own title decides */
+    const projHere = PROJ_CTX.test(near) || (ctx.proj && !/histor|income statement|statements? of (?:operations|income)|operating results|results of operations|selected financial|summary financial|actual/i.test(near));
+    let hp = sentenceLine ? null : twoLine(pLn, ln) || monthlyPeriods(cells) || headerPeriods(cells, projHere) || columnPeriods(cells, projHere, near + ' ' + (ctx.title || '')) || singlePeriod(cells) || amountHeader(cells, near + ' ' + (ctx.bsHint || '') + ' ' + (ctx.title || ''));
+    /* a table with an LTM column is historical up to it: a year before the LTM year read as projected only from the page's wording is actual */
+    if (hp && Array.isArray(hp)) { const lt = hp.find(p => p.key === 'LTM' && p.date); if (lt) { const ly = +lt.date.slice(0, 4); hp.forEach((p, i) => { if (p.type === 'P' && p.year && p.year < ly && !/[EPFB]$|PF$|budget|forecast|proj|plan|est/i.test(String(p.label || ''))) { hp[i] = { ...p, type: 'H', key: p.year + 'A' }; } }); } }
     /* a chart: its figures printed in a row with no name, its period labels on the axis below them */
     if (hp && pc0 && pc0.length >= 2 && pc0.every(c => { const v = parseNum(c); return v && !v.dash; })) { hp = null; use(ln); }
     /* a chart's figures alone on a line, or its period labels, are not sentences */
     if (!hp && ((cells.length >= 2 && cells.every(c => { const v = parseNum(c); return v && !v.dash; })) || (cells.length >= 2 && cells.every(c => periodTok(c, false))))) use(ln);
-    if (hp) { use(ln); lastRow = null; block = { periods: hp, rows: [], cur: (unitsOf(near) || /\b(000s?|thousands|millions|currency)\b/i.test(near + ' ' + cells.join(' ')) ? currencyOf(near + ' ' + cells.join(' ')) : null) || ctx.cur || null, units: unitsOf(near + ' ' + cells.join(' ')) || ctx.units, unitsNear: !!unitsOf(near + ' ' + cells.join(' ')), src: ln.src, doc: ctx.doc, isBS: BS_HINT.test(near + ' ' + (ctx.bsHint || '')),
+    if (hp) { use(ln); lastRow = null; block = { periods: hp, periodsAlt: hp.alt || null, colX: ln.cxr && ln.cxr.filter((_, i) => String(ln.cells[i] || '').trim()).length === hp.length ? ln.cxr.filter((_, i) => String(ln.cells[i] || '').trim()).map(r => r[1]) : null, rows: [], cur: (unitsOf(near) || /\b(000s?|thousands|millions|currency)\b/i.test(near + ' ' + cells.join(' ')) ? currencyOf(near + ' ' + cells.join(' ')) : null) || ctx.cur || null, units: unitsOf(near + ' ' + cells.join(' ')) || ctx.units, unitsNear: !!unitsOf(near + ' ' + cells.join(' ')), src: ln.src, doc: ctx.doc, isBS: BS_HINT.test(near + ' ' + (ctx.bsHint || '')),
       debtSchedule: /\b(net debt|funded debt|capitali[sz]ation table|capitali[sz]ation|debt summary|debt schedule|indebtedness)\b/i.test(near) && !BS_HINT.test(near), near }; out.blocks.push(block); recent.length = 0; return; }
     let row = block ? parseRow(cells, block.periods.cols ? block.periods.cols.length : block.periods.length) : null;
     if (!row && block && block.periods.cols && !block.periods.groups) { const C = block.periods.cols; const k = C.lastIndexOf(true) + 1;
@@ -1862,7 +1945,14 @@ function tablesFromLines(lines, ctx, out) {
     if (row && cellCols) row.srcs = block.periods.groups ? block.periods.groups.map(g => ({ ...ln.src, c1: cellCols[g[0]], c2: cellCols[g[g.length - 1]], x: 'sum' })) : cellCols.map(c => ({ ...ln.src, c1: c, c2: c }));
     if (row && block.periods.groups) { if (row.pct) row = null; else { row.dash = null; const sc = row.scales; row.values = block.periods.groups.map(g => g.reduce((a, k) => a + (sc[k] ? row.values[k] * sc[k] / (block.units || 1) : row.values[k]), 0)); row.scales = row.values.map(() => null); } }
     if (row && row.scales && row.scales.some(Boolean)) row.values = row.values.map((x, k) => row.scales[k] ? x * row.scales[k] / (block.units || 1) : x);
-    if (row) { row.metric = metricOf(row.label, row.pct); row.src = ln.src; row.text = ln.text; block.rows.push(row); lastRow = row; use(ln); }
+    /* a row with figures in only some columns: each figure goes to the column whose right edge is nearest its own */
+    if (row && row.padded && block && block.colX && ln.cxr && ln.cxr.length === ln.cells.length) { const k = row.padded; const pos = ln.cxr.slice(-k).map(r => r[1]); const vals = row.values.slice(-k), dsh = row.dash.slice(-k), dcs = row.decs.slice(-k);
+      const ix = pos.map(x => block.colX.reduce((bi, cx, i) => Math.abs(cx - x) < Math.abs(block.colX[bi] - x) ? i : bi, 0));
+      if (new Set(ix).size === k) { const n0 = row.values.length; row.values = Array(n0).fill(null); row.dash = Array(n0).fill(true); row.decs = Array(n0).fill(0); row.scales = Array(n0).fill(null); ix.forEach((c, j) => { row.values[c] = vals[j]; row.dash[c] = dsh[j]; row.decs[c] = dcs[j]; }); } }
+    if (row) { row.metric = metricOf(row.label, row.pct);
+      /* a margin row labeled only "% margin" (or "% of revenue") is the margin of the profit line right above it */
+      if (!row.metric && row.pct && lastRow && /^\(?%\)?\s*(?:margin|of (?:net |total )?(?:revenues?|sales))$|^margin(?: \(?%\)?)?$/i.test(String(row.label || '').trim())) row.metric = { gp: 'gmPct', ebitda: 'ebitdaPct', adjEbitda: 'adjEbitdaPct' }[lastRow.metric] || null;
+      row.src = ln.src; row.text = ln.text; block.rows.push(row); lastRow = row; use(ln); }
     else {
       lastRow = null;
       /* the table's own units, stated in a note printed under it ("($ in thousands)"), over a chart title elsewhere on the page */
@@ -2568,6 +2658,15 @@ function bankFromPages(d, out) {
   return n;
 }
 /* proof of cash: what the bank says came in and went out, month by month, against what the books say */
+/* loan payments whose payee no debt line, lender confirmation or lender name in the documents matches: a lender the
+   balance sheet may not carry. Bank descriptions are terse ("ACH DEBIT JPMCHASE LN 4432"), so a payee matches when one of
+   its words contains, or is contained in, a word of a recorded lender's name (at least four letters). */
+function unmatchedLoanPays(pays, names) {
+  const GEN = /^(ach|debit|credit|pmt|pymt|payment|payments|loan|loans|ln|note|notes|line|loc|interest|int|principal|prin|transfer|xfer|online|ref|web|auto|autopay|draft|wire|out|to|from|the|and|for|of|bank|na|n\.a\.|inc|llc|corp|co|company|financial|finance|services|svcs|capital|lending|lender|term|revolver|revolving|equipment|financing|mortgage|monthly|recurring|debt|account|acct)$/i;
+  const words = t => String(t || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(w => w.length >= 4 && !/^\d+$/.test(w) && !GEN.test(w));
+  const known = new Set(names.flatMap(words));
+  return pays.filter(t => { const ws = words(t.desc || t.counterparty || ''); if (!ws.length) return false; return !ws.some(w => [...known].some(k => w.includes(k) || k.includes(w))); });
+}
 function proofOfCash(X, L, SM) {
   const tx = (X.bank || []).filter(t => t && t.date);
   if (!tx.length) return null;
@@ -2967,7 +3066,7 @@ function extractAll(docs) {
       const pageUnitsOf = p => { const us = new Set(p.lines.map(l => unitsOf(l.text)).filter(Boolean)); return us.size === 1 ? [...us][0] : null; };
       d.pages.forEach(p => {
         const pageText = p.lines.map(l => l.text).join(' ');
-        const lines = p.lines.map(l => ({ cells: l.cells, text: l.text, src: { d: d.id, t: 'pdf', p: p.n, l: l.n } }));
+        const lines = p.lines.map(l => ({ cells: l.cells, text: l.text, cxr: l.cxr, src: { d: d.id, t: 'pdf', p: p.n, l: l.n } }));
         const pb = out.blocks.length;
         /* a row label that wraps onto a second line ("Purchases related to property and equipment and intangible" /
            "assets (6,042) (3,236)") is one row: join the label-only line to the continuation that carries the numbers */
@@ -3365,50 +3464,60 @@ const SEV_PEN = { High: 30, Medium: 15, Low: 5 };
 const CATS_RISK = ['Earnings quality', 'Revenue quality', 'Working capital', 'Debt & liabilities', 'Controls & data integrity', 'Projections'];
 const W_KEY = { 'Earnings quality': 'earnings', 'Revenue quality': 'revenue', 'Working capital': 'nwc', 'Debt & liabilities': 'debt', 'Controls & data integrity': 'controls', 'Projections': 'projections' };
 const CAT_W = { 'Earnings quality': 0.30, 'Revenue quality': 0.20, 'Working capital': 0.15, 'Debt & liabilities': 0.15, 'Controls & data integrity': 0.10, 'Projections': 0.10 };
-const LEDGER_CAT = { R01: 'Revenue quality', R02: 'Working capital', R03: 'Earnings quality', R04: 'Revenue quality', R05: 'Controls & data integrity', R06: 'Controls & data integrity', R07: 'Controls & data integrity', R08: 'Revenue quality', R09: 'Controls & data integrity', R10: 'Debt & liabilities', R11: 'Working capital', R12: 'Earnings quality', R13: 'Working capital', R14: 'Revenue quality', R15: 'Earnings quality' };
+const LEDGER_CAT = { R01: 'Revenue quality', R02: 'Working capital', R03: 'Earnings quality', R04: 'Revenue quality', R05: 'Controls & data integrity', R06: 'Controls & data integrity', R07: 'Controls & data integrity', R08: 'Revenue quality', R09: 'Controls & data integrity', R10: 'Debt & liabilities', R11: 'Working capital', R12: 'Earnings quality', R13: 'Working capital', R14: 'Revenue quality', R15: 'Earnings quality', R16: 'Earnings quality' };
 
 const RECORD_RULES = [
   { id: 'K1', kind: 'Classification', name: 'Owner normalization add-back', logic: 'Add-back label mentions owner, officer, shareholder, member, family, related party or personal. Default: accept.' },
   { id: 'K2', kind: 'Classification', name: 'Litigation & transaction add-back', logic: 'Label mentions legal, litigation, settlement, dispute, transaction, sale process or QoE. Default: accept.' },
-  { id: 'K3', kind: 'Classification', name: 'Non-recurring add-back', logic: 'Label mentions severance, write-off, impairment, relocation, one-time, non-recurring, recruiting or consulting. Default: accept, unless it appears in every period (C14).' },
-  { id: 'K4', kind: 'Classification', name: 'Pro forma add-back', logic: 'Label mentions pro forma, run-rate, annualized, full-year, synergies, savings, projected, expected, planned, price increase or new contracts. Default: reject.' },
+  { id: 'K3', kind: 'Classification', name: 'Non-recurring add-back', logic: 'Label mentions severance, write-off, impairment, relocation, one-time, non-recurring, recruiting, consulting, implementation, ERP, system conversion, integration, start-up, pre-production, ramp-up, recall, fire, flood or storm. Default: accept, unless it appears in every period (C14) or reads as an operating cost (C21).' },
+  { id: 'K4', kind: 'Classification', name: 'Pro forma add-back', logic: 'Label mentions pro forma, run-rate, annualized, full-year, full-period, synergies, savings, projected, anticipated, expected, planned, budget, price increase, new customers or contracts, pre-acquisition, an acquired company or prior to an acquisition. Default: reject.' },
+  { id: 'K0', kind: 'Classification', name: 'Unclassified add-back', logic: 'An add-back no rule (K1-K5) recognizes and no note explains. Default: reject until the seller supports it (C25).' },
   { id: 'K5', kind: 'Classification', name: 'Income item in bridge', logic: 'Label mentions ERC, PPP, grants, loan forgiveness, gains or interest income. A positive add-back is rejected: that income is already in EBITDA.' },
   { id: 'S1', kind: 'Adjustment', name: 'Non-operating income (statements)', logic: 'When working from statements only, Other Income in the basis period is deducted from EBITDA.' },
   { id: 'C01', kind: 'Flag', name: 'Add-back intensity', logic: "Management's add-backs as a share of reported EBITDA. Medium above 20%, high above 40%." },
   { id: 'C02', kind: 'Flag', name: 'Pro forma add-backs', logic: 'Any K4 add-back in the basis period. High when they exceed 10% of reported EBITDA.' },
-  { id: 'C03', kind: 'Flag', name: 'Bridge does not foot', logic: 'Reported EBITDA plus listed add-backs vs stated Adjusted EBITDA. High when they differ by more than 0.5%.' },
-  { id: 'C04', kind: 'Flag', name: 'Statement arithmetic', logic: 'Gross profit vs revenue less cost of revenue, and EBITDA vs gross profit less opex plus other income, for every period. Medium on any break above 0.5%.' },
-  { id: 'C05', kind: 'Flag', name: 'Inconsistent figures across pages', logic: 'The same metric and period stated with different values in different places. High above 0.5%.' },
+  { id: 'C03', kind: 'Flag', name: 'Bridge does not foot', logic: 'Reported EBITDA plus every listed add-back vs the stated Adjusted EBITDA, within the rounding of every printed figure in the bridge (half of each figure\'s last printed digit). Severity by size: under 1% of reported EBITDA Low, 1% to 5% Medium, over 5% High.' },
+  { id: 'C04', kind: 'Flag', name: 'Statement arithmetic', logic: 'Gross profit vs revenue less cost of revenue, and EBITDA (or operating income) vs its components, for every period, within the rounding of the figures used. Cites every line. Severity by size: under 1% of reported EBITDA Low, 1% to 5% Medium, over 5% High.' },
+  { id: 'C05', kind: 'Flag', name: 'Inconsistent figures across pages', logic: 'The same metric and period stated with different values in different places, beyond the rounding of the figures. A headline figure (revenue, EBITDA, Adjusted EBITDA) of the period the deal is priced on is at least Medium. Severity by size: under 1% of reported EBITDA Low, 1% to 5% Medium, over 5% High.' },
   { id: 'C06', kind: 'Flag', name: 'Projection hockey stick', logic: 'Projected revenue CAGR vs historical CAGR. Medium above +10 points, high above +20.' },
-  { id: 'C07', kind: 'Flag', name: 'Projected margin expansion', logic: 'Final projected EBITDA margin vs diligence-adjusted margin in the basis period. Medium above +5 points, high above +10.' },
+  { id: 'C07', kind: 'Flag', name: 'Projected margin expansion', logic: 'Final projected adjusted EBITDA margin (as stated, or adjusted EBITDA over revenue) vs the diligence-adjusted margin in the basis period, citing the margin, adjusted EBITDA and revenue lines. Medium above +5 points, high above +10.' },
   { id: 'C08', kind: 'Flag', name: 'Stated customer concentration', logic: 'Largest-customer share stated in documents (used when no ledger). Medium above 15%, high above 25%.' },
-  { id: 'C09', kind: 'Flag', name: 'Historical revenue decline', logic: 'Any fiscal year with lower revenue than the year before. Medium.' },
-  { id: 'C10', kind: 'Flag', name: 'Add-backs growing', logic: 'Basis-period add-backs vs the prior column of the bridge. Medium above 1.5x.' },
+  { id: 'C09', kind: 'Flag', name: 'Historical revenue decline', logic: 'Any fiscal year with lower revenue than the year before. Low for a decline under 2%, else Medium.' },
+  { id: 'C10', kind: 'Flag', name: 'Add-backs growing', logic: 'Basis-period add-backs (pro forma items excluded) vs the prior column of the bridge, citing the add-backs compared. Medium above 1.5x.' },
   { id: 'C11', kind: 'Flag', name: 'Income added back', logic: 'Fires on any positive K5 add-back. High.' },
-  { id: 'C13', kind: 'Flag', name: 'Stated margins do not match', logic: 'Stated margin rows vs margins computed from the same table. Medium above 0.5 points.' },
+  { id: 'C13', kind: 'Flag', name: 'Stated margins do not match', logic: 'Each stated margin (including a row labeled only "% margin" under its profit line) vs that profit line over revenue for the same period, within the rounding of the margin and of both figures, citing all three lines. Low when the implied dollar difference is under 1% of reported EBITDA, else Medium.' },
   { id: 'C17', kind: 'Flag', name: 'Projections outrun the market', logic: 'Projected revenue CAGR vs the market growth the documents state (their own markets first, else the overall market). Medium when more than 5 points and 1.5x above it: the plan depends on share gains.' },
   { id: 'C18', kind: 'Flag', name: 'Market share claim does not match', logic: 'A market share the documents state vs revenue divided by the market size they state for the same market. Medium when more than 50% apart.' },
   { id: 'C19', kind: 'Flag', name: 'Market figures disagree', logic: 'The same market sized or given a growth rate differently in different places (size more than 5% apart, growth more than 1 point). Medium.' },
   { id: 'C20', kind: 'Flag', name: 'Customer concentration stated two ways', logic: 'A stated bound on customer concentration ("no customer is more than 9% of revenue") that a stated customer share exceeds, or the largest customer\'s share given differently in different places (more than 1 point apart). Medium.' },
   { id: 'C22', kind: 'Flag', name: 'Chart and table disagree', logic: 'A figure shown in a chart (a bar or line with its value printed) vs the same metric and period in a table, compared at the chart\'s rounding. Medium. The table figure is used; a chart supplies a figure only when no table gives it.' },
-  { id: 'C21', kind: 'Flag', name: 'Operating costs added back', logic: 'An add-back whose label reads as an ordinary cost of running the business (overtime, seasonal or storm labor, wages, temporary labor, repairs and maintenance, marketing, bad debt, inventory write-downs, rebates and discounts, warranty costs). Medium. Flag only: diligence EBITDA is not changed; the deal team decides.' },
+  { id: 'C21', kind: 'Flag', name: 'Operating costs added back', logic: 'An add-back whose label reads as an ordinary cost of running the business (overtime, seasonal or storm labor, wages, temporary labor, repairs and maintenance, marketing, bad debt, inventory write-downs, rebates and discounts, warranty costs), unless it names the owner, an executive or a system implementation. Rejected by default until the seller shows it will not recur; the deal team can approve it. Medium.' },
   { id: 'C16', kind: 'Flag', name: 'Text and statements disagree', logic: 'A figure stated in the text (revenue, EBITDA, a margin, a balance) differs from the statements, ledger or balance sheet for the same line and period by more than the text\'s rounding. Medium. The statement figure is used.' },
   { id: 'C15', kind: 'Flag', name: 'Adjustments not itemized', logic: 'Adjusted EBITDA stated without any listed add-backs. High if the gap exceeds 10% of reported EBITDA, else Medium. Diligence uses reported EBITDA.' },
-  { id: 'C14', kind: 'Flag', name: '"Non-recurring" items that recur', logic: 'K3 add-backs present in every column of a bridge with 3+ periods. Medium.' },
+  { id: 'C14', kind: 'Flag', name: '"Non-recurring" items that recur', logic: 'K3 add-backs present in every column of a bridge with 3+ periods, and K2 (legal and transaction) add-backs in every column unless the document\'s note says the matter is resolved, settled, concluded, dismissed or completed. Rejected by default. Medium.' },
+  { id: 'C25', kind: 'Flag', name: 'Add-backs no rule recognizes', logic: 'Any K0 add-back left out of diligence EBITDA. Medium.' },
+  { id: 'C26', kind: 'Flag', name: 'Totals do not add up', logic: 'Every total or subtotal row in a table (Total..., Adjusted..., ...less..., Net debt) vs the run of lines directly above it that adds up to it in most columns, within the rounding of every figure; the columns where it does not are flagged. A single-column total is flagged when the nearest run of lines is within 3% but beyond rounding. A total whose lines cannot be identified is not tested. Balance sheets are checked by C28. Severity by size: under 1% of reported EBITDA Low, 1% to 5% Medium, over 5% High.' },
+  { id: 'C27', kind: 'Flag', name: 'Stated growth rates do not match', logic: 'Every growth row vs the year-over-year change of the line above it, for consecutive years, within the rounding of the rate and of both figures. Low when the implied dollar difference is under 1% of reported EBITDA, else Medium.' },
+  { id: 'C28', kind: 'Flag', name: 'Balance sheet does not balance', logic: 'Total assets vs total liabilities and equity at every date a balance sheet gives, within the rounding of the totals; names a side whose current lines do not add to its stated total. Severity by size: under 1% of reported EBITDA Low, 1% to 5% Medium, over 5% High.' },
+  { id: 'C29', kind: 'Flag', name: 'LTM does not cross-foot', logic: 'Each LTM line vs the last full year plus this year-to-date less last year-to-date, when a table gives all four columns, within rounding. Year-to-date columns are read for this check only. Severity by size: under 1% of reported EBITDA Low, 1% to 5% Medium, over 5% High.' },
+  { id: 'C30', kind: 'Flag', name: 'Ending cash does not match the balance sheet', logic: 'Cash at the end of a period on the cash flow statement vs cash on the balance sheet at the same date, within rounding. Severity by size: under 1% of reported EBITDA Low, 1% to 5% Medium, over 5% High.' },
+  { id: 'G1', kind: 'Cross-check', name: 'One wrong figure, counted once', logic: 'When every problem an arithmetic finding (C03, C04, C05, C13, C16, C22, C26-C30) reports cites a line that a finding already counted also cites, the finding is still shown, names the finding it repeats, and does not count again in the risk score or the verdict.' },
+  { id: 'C31', kind: 'Flag', name: 'Column headings read two ways', logic: 'A two-line column heading that fits two readings about equally, with no other table in the document to settle it, leaving any year as either actual or projected. Medium, so the verdict holds at Proceed with conditions; the finding names every unclear year and whether it changes the year the deal is priced on, and the seller is asked which columns are actual.' },
+  { id: 'V1', kind: 'Verdict', name: 'Data problems hold the verdict', logic: 'A deal that would otherwise be Go is Proceed with conditions while any Medium or High data-integrity finding is open (figures that do not tie, a balance sheet that does not balance, an LTM that does not cross-foot); its fix is listed as a condition.' },
   { id: 'K6', kind: 'Cross-check', name: 'Add-back cross-check', logic: "After K1-K5, reads each add-back's footnote in the document. Re-sorts only on clear evidence: a note describing future or pre-acquisition results becomes pro forma (K4); a note describing income becomes an income item (K5); an unclassified add-back takes the note's category. Then tests every accepted add-back for: every period, growing every period, 5% or more of reported EBITDA, no explanation (5% or more), acquisition costs at an acquisitive company, a note dated after the period, and, with a ledger, payments across 6+ months or 4+ to one payee and entries after the period. Flags do not change the diligence figure." },
   { id: 'C23', kind: 'Flag', name: 'Add-backs flagged by the cross-check', logic: 'Any accepted add-back with a K6 flag. Low.' },
   { id: 'C24', kind: 'Flag', name: 'Add-backs re-sorted by the cross-check', logic: 'Any add-back K6 moved to another category. Low.' },
   { id: 'SA1', kind: 'Flag', name: 'Net revenue retention (SaaS)', logic: 'Net revenue retention stated below the firm minimum (default 100%). High below 90%. SaaS deals only.' },
   { id: 'SA2', kind: 'Flag', name: 'Gross retention (SaaS)', logic: 'Gross revenue retention below the firm minimum (default 85%), or annual churn above the firm maximum (default 15%). High 10 points worse. SaaS deals only.' },
   { id: 'SA3', kind: 'Flag', name: 'Rule of 40 (SaaS)', logic: 'Revenue growth plus diligence-adjusted EBITDA margin below the firm minimum (default 40%). Medium below 20%, else Low. SaaS deals only.' },
-  { id: 'SA4', kind: 'Flag', name: 'ARR does not reconcile to revenue (SaaS)', logic: 'Stated ARR more than 50% above revenue, or below the recurring revenue stated, without growth to explain it. Medium. SaaS deals only.' },
-  { id: 'B01', kind: 'Tie-out', name: 'Bank deposits vs revenue collected', logic: 'Operating deposits on the bank statements (transfers between accounts, loans, owner money and refunds set aside) vs revenue less the increase in receivables, over the months both cover. Medium when deposits fall short by more than 5%, high above 10%.' },
+  { id: 'SA4', kind: 'Flag', name: 'ARR does not reconcile to revenue (SaaS)', logic: 'Stated ARR more than 50% above revenue (unless revenue is growing more than 40%), or below 80% of the revenue stated as recurring. Medium. SaaS deals only.' },
+  { id: 'B01', kind: 'Tie-out', name: 'Bank deposits vs revenue collected', logic: 'Operating deposits on the bank statements (transfers between accounts, loans, owner money and refunds set aside) vs revenue less the increase in receivables, over the months both cover. Medium when deposits fall short by more than 5% and $5,000, or a single month by more than 15% and $25,000; High above 10% and $10,000.' },
   { id: 'B02', kind: 'Tie-out', name: 'Bank balance vs balance sheet cash', logic: 'Month-end bank balances, summed across accounts, vs cash on the monthly balance sheet. Medium beyond 1% or $1,000; high beyond 5% or $25,000.' },
-  { id: 'B03', kind: 'Tie-out', name: 'Loan payments vs recorded debt', logic: 'Loan, note or line-of-credit payments on the bank statements when the balance sheet records no debt. High above $5,000.' },
+  { id: 'B03', kind: 'Tie-out', name: 'Loan payments vs recorded debt', logic: 'Loan, note or line-of-credit payments on the bank statements. High above $5,000 when the balance sheet records no debt; Medium above $5,000 when they go to a lender that no debt line, lender confirmation or document names.' },
   { id: 'B04', kind: 'Flag', name: 'Owner and loan money deposited', logic: 'Owner contributions and loan proceeds deposited, as a share of operating deposits. Low above 5%, medium above 15%.' },
   { id: 'X01', kind: 'Tie-out', name: 'Stated revenue vs ledger', logic: 'Stated LTM revenue vs ledger TTM revenue. High above 0.5%.' },
   { id: 'X02', kind: 'Tie-out', name: 'Stated EBITDA vs ledger', logic: 'Stated LTM EBITDA vs ledger TTM reported EBITDA. High above 1%.' },
-  { id: 'X03', kind: 'Tie-out', name: 'Stated balance sheet vs ledger', logic: 'Cash, receivables, funded debt and NWC in the CIM or statements vs the monthly balance sheet at the same date. Medium above 1%.' },
+  { id: 'X03', kind: 'Tie-out', name: 'Stated balance sheet vs ledger', logic: 'Cash, receivables, funded debt and NWC in the CIM or statements vs the monthly balance sheet at the same date. Medium when more than 1% and more than $2,000 apart.' },
   { id: 'X04', kind: 'Tie-out', name: 'Debt disclosed but not recorded', logic: 'A note, loan or debt amount mentioned in a document that matches no balance sheet debt line. High.' },
   { id: 'X05', kind: 'Tie-out', name: 'Add-backs without ledger support', logic: "Each of management's add-backs is traced to ledger lines. Medium when any is unsupported or differs by more than 2%." },
   { id: 'X06', kind: 'Tie-out', name: 'Stated concentration vs ledger', logic: 'Largest-customer share stated in documents vs the ledger. Medium above 2 points.' }
@@ -3416,9 +3525,51 @@ const RECORD_RULES = [
 
 const near = (a, b, tol) => Math.abs(a - b) <= tol;
 const pctDiff = (a, b) => b ? Math.abs(a - b) / Math.abs(b) : (a ? 1 : 0);
+/* the rounding rule: a printed figure can be off by up to half of its last printed digit (6,820 in a table in thousands:
+   $500; 6.8 in millions: $50,000; 23.5%: 0.05 points). A comparison of figures from the same document allows the sum
+   of that rounding for every figure it uses, and nothing more. */
+const decsOf = x => { const t = String(Number(Math.abs(x || 0).toFixed(6))); return /e/.test(t) ? 0 : (t.split('.')[1] || '').length; };
+const halfUnit = (v, units) => (units || 1) * Math.pow(10, -decsOf((v || 0) / (units || 1))) / 2;
+const precOfPl = (o, fallbackUnits) => !o ? 0 : o.prec != null ? o.prec : fallbackUnits ? halfUnit(o.v, fallbackUnits) : Math.max(0.5, Math.abs(o.v) * 0.0005);
+/* severity by size: a dollar error against the business's EBITDA. Under 1% is Low, 1% to 5% Medium, over 5% High */
+const sevBySize = (gap, base) => { const r = base ? Math.abs(gap) / Math.abs(base) : 1; return r > 0.05 ? 'High' : r >= 0.01 ? 'Medium' : 'Low'; };
+const tableDec = (b, pct) => Math.max(0, ...(b.rows || []).filter(r => !!r.pct === !!pct).flatMap(r => (r.decs || []).concat((r.values || []).map(decsOf))));
+/* an unsettled two-way heading: every year the two readings disagree on (actual in one, projected in the other), and
+   whether the other reading would price the deal on a different year */
+const hdrAmbig = (f, M, SM) => { if (!f || f.kind !== 'hdrTwoWays' || f.settled || !f.alt) return null;
+  const yrs = f.periods.map((p, k) => ({ p, q: f.alt[k] })).filter(x => x.q && x.q.type !== x.p.type).map(x => ({ year: x.p.year || x.p.key, now: x.p.type === 'P' ? 'projected' : 'actual', other: x.q.type === 'P' ? 'projected' : 'actual' }));
+  if (!yrs.length) return null;
+  let basis = null; const bp = M && SM ? SM.periods.find(p => p.key === M.basis) : null;
+  if (bp && bp.year) { const laterH = f.alt.filter(p => p.type === 'H' && p.year > bp.year).sort((a, b) => b.year - a.year)[0]; const asP = f.alt.find(p => p.year === bp.year && p.type === 'P');
+    if (laterH) basis = { now: bp.label || bp.key, other: laterH.label || laterH.key }; else if (asP) basis = { now: bp.label || bp.key, other: null }; }
+  return { yrs, basis }; };
+const SEV_MAX = (...ss) => ss.filter(Boolean).sort((a, b) => ({ High: 0, Medium: 1, Low: 2 })[a] - ({ High: 0, Medium: 1, Low: 2 })[b])[0] || null;
 
 /* ---------- statements: pick values, bridge, checks ---------- */
+/* year-to-date columns are moved out of each table into b.ytd, so everything that reads tables sees the full-year and
+   LTM columns only; the LTM cross-foot check (C29) reads them from there */
+function setAsideYTD(X) {
+  (X.blocks || []).forEach(b => { if (!b.periods || b.ytd) return; const ix = b.periods.map((p, i) => p.type === 'YTD' || p.type === 'INT' ? i : -1).filter(i => i >= 0); if (!ix.length) return;
+    const keep = b.periods.map((p, i) => i).filter(i => !ix.includes(i));
+    b.ytd = { periods: ix.map(i => b.periods[i]), rows: b.rows.map(r => ({ label: r.label, metric: r.metric, pct: r.pct, values: ix.map(i => r.values[i]), dash: r.dash ? ix.map(i => r.dash[i]) : null, srcs: ix.map(i => (r.srcs && r.srcs[i]) || r.src) })) };
+    b.periods = keep.map(i => b.periods[i]);
+    b.rows.forEach(r => { const pick = a => a ? keep.map(i => a[i]) : a; r.values = pick(r.values); r.scales = pick(r.scales); r.dash = pick(r.dash); r.decs = pick(r.decs); if (r.srcs) r.srcs = pick(r.srcs); }); });
+}
+/* a heading that could be read two ways is read the way the document's other tables agree with: a year they show as
+   actual is actual, a year they show as projected is projected */
+function settleHeaders(X) {
+  (X.blocks || []).forEach(b => { if (!b.periodsAlt || b.settled) return; b.settled = true;
+    const other = (X.blocks || []).filter(o => o !== b && o.doc === b.doc && o.periods && !o.periodsAlt);
+    const H = new Set(), P = new Set(); other.forEach(o => o.periods.forEach(p => { if (p.year) (p.type === 'P' ? P : p.type === 'H' ? H : new Set()).add(p.year); }));
+    /* the latest actual period anywhere in the document: a full year after it cannot be actual yet (LTM Jun-26 means 2026 is not over) */
+    const lt = other.flatMap(o => o.periods).filter(p => p.key === 'LTM' && p.date).map(p => p.date).sort().pop(); const lastFull = lt ? (+lt.slice(5, 7) === 12 ? +lt.slice(0, 4) : +lt.slice(0, 4) - 1) : null;
+    const clash = ps => ps.filter(p => p.year && ((p.type === 'H' && P.has(p.year) && !H.has(p.year)) || (p.type === 'P' && H.has(p.year)))).length + (lastFull ? ps.filter(p => p.type === 'H' && p.year > lastFull).length * 10 : 0);
+    const f = (X.facts || []).find(x => x.kind === 'hdrTwoWays' && x.periods === b.periods);
+    if (clash(b.periodsAlt) < clash(b.periods)) { const was = b.periods; b.periods = b.periodsAlt; if (f) { f.text = f.text.replace('The first reading is used; confirm which columns are actual.', `Read as ${b.periods.map(p => p.label || p.key).join(', ')}, which matches the document's other tables.`); f.settled = true; } }
+    else if (clash(b.periods) < clash(b.periodsAlt) && f) { f.text = f.text.replace('The first reading is used; confirm which columns are actual.', 'The first reading is used, which matches the document\'s other tables.'); f.settled = true; } });
+}
 function statementModel(X) {
+  settleHeaders(X); setAsideYTD(X);
   const periods = {}; const occ = {};
   /* a table read at the wrong scale shows up against the income statement: its revenue some thousand times larger or
      smaller than the other tables' revenue for the same company. Such a table is rescaled, and the change reported */
@@ -3471,7 +3622,7 @@ function statementModel(X) {
         /* a dash under a margin or a headline line means the figure is not presented, not that it is zero */
         if (r.dash && r.dash[i] && (r.pct || /^(revenue|gp|ebitda|adjEbitda|netIncome|operatingIncome)$/.test(r.metric))) return;
         const key = b.periods[i].key; const val = r.pct ? v / 100 : v * b.units; if (v != null && isFinite(v) && !periods[key]) periods[key] = { ...b.periods[i] };
-        ((occ[r.metric] = occ[r.metric] || {})[key] = occ[r.metric][key] || []).push({ v: val, src: r.srcs ? r.srcs[i] : r.src, size: b.xbrl ? 1000 : core * 100 + b.rows.length, label: r.label, prec: b.xbrl ? 0 : (() => { const dec = (String(v).split('.')[1] || '').length; return (r.pct ? 0.01 : b.units) * Math.pow(10, -dec) / 2; })() });
+        ((occ[r.metric] = occ[r.metric] || {})[key] = occ[r.metric][key] || []).push({ v: val, src: r.srcs ? r.srcs[i] : r.src, size: b.xbrl ? 1000 : core * 100 + b.rows.length, label: r.label, prec: b.xbrl ? 0 : (() => { const dec = Math.max((String(v).split('.')[1] || '').length, r.decs ? r.decs[i] || 0 : 0, r.pct ? 0 : (b.tdec != null ? b.tdec : (b.tdec = tableDec(b, false)))); return (r.pct ? 0.01 : b.units) * Math.pow(10, -dec) / 2; })() });
       });
     });
   });
@@ -3479,10 +3630,11 @@ function statementModel(X) {
   Object.entries(occ).forEach(([m, byP]) => Object.entries(byP).forEach(([k, list]) => {
     const groups = [];
     /* a figure rounded in one place ($12.9 million) and stated exactly in another ($12,860 thousand) is the same figure: they agree within the rounding, and the exact one is kept */
-    list.forEach(o => { const g = groups.find(g => near(g.v, o.v, Math.max(Math.abs(g.v) * 0.0005, m.endsWith('Pct') ? 0.0005 : 0.5, (g.prec || 0) * 1.0001, (o.prec || 0) * 1.0001))); if (g) { g.items.push(o); if ((o.prec || 0) < (g.prec || 0)) { g.v = o.v; g.prec = o.prec; } } else groups.push({ v: o.v, prec: o.prec || 0, items: [o] }); });
+    /* the same figure when the two places agree within their printed rounding ($12.9 million and $12,860 thousand) */
+    list.forEach(o => { const g = groups.find(g => near(g.v, o.v, Math.max(m.endsWith('Pct') ? 0.0005 : 0.5, ((g.prec || 0) + (o.prec || 0)) * 1.0001))); if (g) { g.items.push(o); if ((o.prec || 0) < (g.prec || 0)) { g.v = o.v; g.prec = o.prec; } } else groups.push({ v: o.v, prec: o.prec || 0, items: [o] }); });
     groups.sort((a, b) => b.items.length - a.items.length || Math.max(...b.items.map(i => i.size)) - Math.max(...a.items.map(i => i.size)));
     const best = groups[0].items.slice().sort((a, b) => (a.prec || 0) - (b.prec || 0) || b.size - a.size)[0];
-    (pl[m] = pl[m] || {})[k] = { v: groups[0].v, src: best.src, all: list, conflict: groups.length > 1 ? groups : null };
+    (pl[m] = pl[m] || {})[k] = { v: groups[0].v, prec: groups[0].prec, src: best.src, all: list, conflict: groups.length > 1 ? groups : null };
   }));
   /* costs are held as positive amounts whether a statement prints them as 7,470 or (7,470) */
   ['cogs', 'opex', 'da', 'interest', 'tax', 'capex'].forEach(m => Object.values(pl[m] || {}).forEach(o => { o.v = Math.abs(o.v); }));
@@ -3558,7 +3710,7 @@ function classifyAddback(label, value) {
   if (/owner|officer|shareholder|member|family|related[- ]party|personal/.test(l)) return { cls: 'Owner normalization', rule: 'K1', accept: true, note: 'Normalizes owner-related costs.' };
   if (/legal|litigation|lawsuit|settlement|dispute|transaction|sale process|\bdeal\b|banker|quality of earnings/.test(l)) return { cls: 'Litigation & transaction', rule: 'K2', accept: true, note: 'Tied to a dispute or the sale process.' };
   if (/severance|write-?off|impairment|relocation|one[- ]time|non[- ]recurring|recruit|consult|implementation|\berp\b|system conversion|integration|start-?up|pre-?production|ramp-?up|\brecall\b|fire|flood|storm/.test(l)) return { cls: 'Non-recurring', rule: 'K3', accept: true, note: 'Described as non-recurring.' };
-  return { cls: 'Unclassified', rule: 'K0', accept: true, note: 'No rule matched. Verify the support.' };
+  return { cls: 'Unclassified', rule: 'K0', accept: false, note: 'No rule recognizes it, so it is left out of diligence EBITDA until support shows what it is.' };
 }
 
 /* ---------- add-back cross-check ----------
@@ -3566,6 +3718,9 @@ function classifyAddback(label, value) {
    add-back (the "(d)" or "(1)" footnote under the bridge), then runs the same tests on every add-back whatever its
    category. It re-sorts an add-back only when the note clearly puts it in another category; anything unclear keeps the
    rule's call and gets a flag, so the deal team decides. Flags never change the diligence figure. */
+/* add-backs whose label reads as an ordinary cost of running the business: not accepted unless the deal team approves them with support */
+const XC_OPCOST = /\b(overtime|seasonal|storm|weather|wages?|hourly|temporary (?:labor|staff(?:ing)?|help|workers)|temp (?:labor|staff(?:ing)?)|staffing agenc\w*|contract labor|repairs?(?: and maintenance)?|maintenance|marketing|advertising|bad debts?|inventory (?:write[- ]?(?:downs?|offs?)|reserves?|obsolescence)|price concessions?|rebates?|discounts?|warranty (?:costs?|claims?|expenses?))\b/i;
+const XC_OPCOST_NOT = /\b(owner|officer|shareholder|founder|executive|ceo|related[- ]party|family|software|erp|implementation|system)\b/i;
 const XC_MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 function xcFootnote(ab, docs) {
   const s = ab && ab.src; if (!s || s.t !== 'pdf') return null;
@@ -3574,7 +3729,9 @@ function xcFootnote(ab, docs) {
   const lines = d.pages[pi].lines || []; const li = lines.findIndex(l => l.n === s.l); if (li < 0) return null;
   /* the marker sits at the end of the row label or on the line just below it: "Recruiting and relocation (d)", "(1)", "¹" */
   const SUP = { '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9' };
-  const own = l => { const c = l && ((l.cells && l.cells.length ? l.cells[0] : l.text) || ''); const m = c.match(/\S\s*\((\d{1,2}|[a-z])\)\s*$/i) || c.match(/([¹²³⁴⁵⁶⁷⁸⁹])\s*$/); return m ? (SUP[m[1]] || m[1]).toLowerCase() : null; };
+  /* at the end of the label, or alone in the column right after it ("Recruiting and relocation | (d) | 95 | 110") */
+  const own = l => { const c = l && ((l.cells && l.cells.length ? l.cells[0] : l.text) || ''); const m = c.match(/\S\s*\((\d{1,2}|[a-z])\)\s*$/i) || c.match(/([¹²³⁴⁵⁶⁷⁸⁹])\s*$/)
+      || (l && l.cells && l.cells.length >= 3 ? String(l.cells[1] || '').match(/^\s*\((\d{1,2}|[a-z])\)\s*$/i) || String(l.cells[1] || '').match(/^\s*([¹²³⁴⁵⁶⁷⁸⁹])\s*$/) : null); return m ? (SUP[m[1]] || m[1]).toLowerCase() : null; };
   const lone = l => { const c = l && ((l.cells && l.cells.length ? l.cells[0] : l.text) || ''); const m = l && (!l.cells || l.cells.length <= 1) && c.match(/^\s*\((\d{1,2}|[a-z])\)\s*$/i); return m ? m[1].toLowerCase() : null; };
   const isRow = l => !!(l && l.cells && l.cells.length >= 2);
   const nx = lines[li + 1], pv = lines[li - 1], pv2 = lines[li - 2];
@@ -3637,6 +3794,21 @@ function crossCheckAddbacks(addbacks, ctx) {
       const d = dec[a.key]; a.accepted = d !== undefined ? !!d : a.ruleAccept; a.status = d === undefined ? 'Proposed' : (!!d === a.ruleAccept ? 'Approved' : 'Overridden');
       if (L && typeof ledgerSupport === 'function') a.support = ledgerSupport(a, a.cls, L);
       a.resorted = { from: was, to: a.cls };
+    }
+    /* 1a. an ordinary operating cost (inventory or bad-debt write-offs, storm or seasonal labor, repairs, marketing,
+       warranty) is not accepted as an add-back unless the deal team approves it with support (C21) */
+    if (a.amount > 0 && XC_OPCOST.test(a.label || '') && !XC_OPCOST_NOT.test(a.label || '') && a.rule !== 'K4' && a.rule !== 'K5' && !a.recurring) {
+      a.opCost = true;
+      if (a.ruleAccept) { a.ruleAccept = false; a.note = 'It reads as a normal cost of running the business, so it is left out of diligence EBITDA until support shows it will not recur.';
+        const d = dec[a.key]; a.accepted = d !== undefined ? !!d : false; a.status = d === undefined ? 'Proposed' : (!!d === false ? 'Approved' : 'Overridden'); }
+    }
+    /* 1b. a legal or transaction cost added back in every period of a 3+ period bridge is an ongoing cost, unless the
+       document's note says the matter is resolved */
+    if (a.cls === 'Litigation & transaction' && !a.recurring && a.amount > 0 && periods.length >= 3 && periods.every(p => Math.abs(a.values[p.key] || 0) > 0)
+      && !(fn && /\b(resolved|settled|concluded|dismissed|completed)\b/i.test(fn.text))) {
+      a.recurring = true; a.ruleAccept = false;
+      a.note = `A legal or transaction cost added back in every period of the bridge${fn ? ', and its note does not say the matter is resolved' : ''}: treated as an ongoing cost.`;
+      const d = dec[a.key]; a.accepted = d !== undefined ? !!d : false; a.status = d === undefined ? 'Proposed' : (!!d === false ? 'Approved' : 'Overridden');
     }
     /* 2. the same tests on every add-back still counted in the diligence figure */
     if (a.accepted && a.amount > 0) {
@@ -4082,6 +4254,10 @@ function infoGaps(c) {
   const has = k => (X.facts || []).some(f => f.kind === k);
   const text = (docs || []).map(d => { try { return docText(d, 200000); } catch (e) { return ''; } }).join(' ');
   const add = (id, area, title, why, ask) => out.push({ id, area, title, why, ask, owner: GAP_OWNER[area] || 'analyst' });
+  /* a column heading the documents cannot settle: one question for each table, naming every unclear year */
+  (X.facts || []).filter(f => f.kind === 'hdrTwoWays' && !f.settled).forEach((f, i) => { const a = hdrAmbig(f, M, SM); if (!a) return; const ys = a.yrs.map(y => String(y.year));
+    add('GH' + (i + 1), 'Controls & data integrity', 'Which columns are actual', `The column headings on page ${f.src && f.src.p ? f.src.p : '?'} could be read two ways for ${ys.join(', ')}${a.basis ? ', which changes the year the deal is priced on' : ''}.`,
+      `Please confirm whether the ${ys.length === 1 ? ys[0] + ' column is' : ys.slice(0, -1).join(', ') + ' and ' + ys[ys.length - 1] + ' columns are'} actual or projected in the table on page ${f.src && f.src.p ? f.src.p : '?'}.`); });
   const money = v => fmtUSD(v);
   // add-backs with no support behind them
   if (M && M.addbacks && M.addbacks.length) {
@@ -4514,30 +4690,39 @@ function buildRecord(docs, mandate, S0, dec, rv) {
     }
     if (M.stated != null && M.computed != null && M.addbacks.length) {
       const d = M.stated - M.computed;
-      F('C03', 'Controls & data integrity', pctDiff(M.stated, M.computed) > 0.005 ? 'High' : null, 'Bridge does not foot',
-        Math.abs(d) > 0.5 ? `Reported EBITDA of ${fmtUSD(M.reported)} plus listed add-backs of ${fmtUSD(M.listed)} is ${fmtUSD(M.computed)}, but ${srcDoc.the} states Adjusted EBITDA of ${fmtUSD(M.stated)}, ${fmtUSD(Math.abs(d))} ${d > 0 ? 'higher' : 'lower'}.` : 'The bridge foots to the stated Adjusted EBITDA.',
-        { metric: fmtUSD(d), cites: [M.reportedSrc, M.statedSrc, M.recon && M.recon.totalRow ? M.recon.totalRow.src : null].filter(Boolean), impact: Math.abs(d) > 0.5 ? { kind: 'ebitda', amount: -d, note: 'Arithmetic error in the stated figure' } : null });
+      const bu = M.recon ? M.recon.units : 1; const ebO = SM.pl.ebitda && SM.pl.ebitda[M.basis];
+      const bTol = Math.max(1, (ebO && ebO.prec != null ? ebO.prec : halfUnit(M.reported, bu)) + M.addbacks.reduce((t, a) => t + halfUnit(a.amount, bu), 0) + halfUnit(M.stated, bu));
+      const bOff = Math.abs(d) > bTol;
+      F('C03', 'Controls & data integrity', bOff ? sevBySize(d, M.reported) : null, 'Bridge does not foot',
+        bOff ? `Reported EBITDA of ${fmtUSD(M.reported)} plus listed add-backs of ${fmtUSD(M.listed)} is ${fmtUSD(M.computed)}, but ${srcDoc.the} states Adjusted EBITDA of ${fmtUSD(M.stated)}, ${fmtUSD(Math.abs(d))} ${d > 0 ? 'higher' : 'lower'}.`
+          : Math.abs(d) > 0.5 ? `The bridge foots to the stated Adjusted EBITDA within the rounding of its ${M.addbacks.length + 2} printed figures (${fmtUSD(Math.abs(d))} apart, up to ${fmtUSD(bTol)} allowed).` : 'The bridge foots to the stated Adjusted EBITDA.',
+        { metric: fmtUSD(d), cites: [M.reportedSrc, ...M.addbacks.map(a => a.src), M.statedSrc, M.recon && M.recon.totalRow ? M.recon.totalRow.src : null].filter(Boolean), impact: bOff ? { kind: 'ebitda', amount: -d, note: 'Arithmetic error in the stated figure' } : null, issues: bOff ? [{ per: M.basis, cites: [M.reportedSrc, M.statedSrc].filter(Boolean) }] : [] });
     }
     { const breaks = [];
-      SM.periods.forEach(p => { const k = p.key; const r = val('revenue', k), c = val('cogs', k), g = val('gp', k), o = val('opex', k), oi = val('otherIncome', k) || 0, e = val('ebitda', k);
-        if (r != null && c != null && g != null && pctDiff(g, r - c) > 0.005 && Math.abs(g - (r - c)) > 1) breaks.push({ k, what: 'Gross profit', stated: g, calc: r - c, src: src('gp', k) });
-        /* only figures the document itself states are tested: an EBITDA DealBasis built from operating income plus D&A is not a
-           stated subtotal, and a filing's operating expenses include D&A, so it is tested as operating income instead */
-        const eo = SM.pl.ebitda && SM.pl.ebitda[k]; const opi = val('operatingIncome', k);
-        if (opi != null && g != null && o != null) { if (pctDiff(opi, g - o) > 0.005 && Math.abs(opi - (g - o)) > 1) breaks.push({ k, what: 'Operating income', stated: opi, calc: g - o, src: src('operatingIncome', k) }); }
-        else if (eo && !eo.computed && g != null && o != null && e != null && pctDiff(e, g - o + oi) > 0.005 && Math.abs(e - (g - o + oi)) > 1) breaks.push({ k, what: 'EBITDA', stated: e, calc: g - o + oi, src: src('ebitda', k) }); });
-      F('C04', 'Controls & data integrity', breaks.length ? 'Medium' : null, 'Statement arithmetic', breaks.length ? breaks.map(x => `${x.what} ${x.k}: stated ${fmtUSD(x.stated)}, computes to ${fmtUSD(x.calc)}`).join('; ') + '.' : 'Every subtotal computes from its components.', { metric: `${breaks.length} breaks`, cites: breaks.map(x => x.src) }); }
+      /* only figures the document itself states are tested, within the rounding of every figure in the sum: an EBITDA
+         DealBasis built from operating income plus D&A is not a stated subtotal, and a filing's operating expenses include
+         D&A, so it is tested as operating income instead */
+      SM.periods.forEach(p => { const k = p.key; const e = m => SM.pl[m] && SM.pl[m][k] ? SM.pl[m][k] : null; const st = ms => ms.every(m => e(m) && !e(m).computed);
+        const tolOf = ms => Math.max(1, ms.reduce((t, m) => t + precOfPl(e(m)), 0));
+        const r = val('revenue', k), c = val('cogs', k), g = val('gp', k), o = val('opex', k), oi = val('otherIncome', k) || 0, eb = val('ebitda', k), opi = val('operatingIncome', k);
+        if (st(['revenue', 'cogs', 'gp']) && Math.abs(g - (r - c)) > tolOf(['revenue', 'cogs', 'gp'])) breaks.push({ k, what: 'Gross profit', stated: g, calc: r - c, how: 'revenue less cost of revenue', cites: [src('gp', k), src('revenue', k), src('cogs', k)] });
+        if (opi != null && g != null && o != null) { if (st(['gp', 'opex', 'operatingIncome']) && Math.abs(opi - (g - o)) > tolOf(['gp', 'opex', 'operatingIncome'])) breaks.push({ k, what: 'Operating income', stated: opi, calc: g - o, how: 'gross profit less operating expenses', cites: [src('operatingIncome', k), src('gp', k), src('opex', k)] }); }
+        else if (st(['gp', 'opex', 'ebitda']) && eb != null && Math.abs(eb - (g - o + oi)) > tolOf(['gp', 'opex', 'ebitda']) + (e('otherIncome') ? precOfPl(e('otherIncome')) : 0)) breaks.push({ k, what: 'EBITDA', stated: eb, calc: g - o + oi, how: 'gross profit less operating expenses' + (oi ? ' plus other income' : ''), cites: [src('ebitda', k), src('gp', k), src('opex', k), oi ? src('otherIncome', k) : null] }); });
+      breaks.forEach(x => { x.cites = x.cites.filter(Boolean); });
+      F('C04', 'Controls & data integrity', breaks.length ? SEV_MAX(...breaks.map(x => sevBySize(x.stated - x.calc, M.reported))) : null, 'Statement arithmetic', breaks.length ? breaks.map(x => `${x.what} ${(SM.periods.find(q => q.key === x.k) || {}).label || x.k} is stated as ${fmtUSD(x.stated)}, but ${x.how} is ${fmtUSD(x.calc)}, ${fmtUSD(Math.abs(x.stated - x.calc))} apart`).join('; ') + '. Ask which figure is right.' : 'Every subtotal computes from its components within rounding.', { metric: `${breaks.length} breaks`, cites: breaks.flatMap(x => x.cites), issues: breaks.map(x => ({ per: x.k, cites: x.cites })) }); }
     { const conf = [];
       /* a conflict is the same line in two full statements (or summaries) with different values; a segment table, a
          stock compensation table or a single-line table that reuses a label is a different measure, not a conflict */
       Object.entries(SM.pl).forEach(([m, byP]) => { if (m.endsWith('Pct')) return; Object.entries(byP).forEach(([k, o]) => { if (!o.conflict) return;
         const gs = o.conflict.filter(g => Math.max(...g.items.map(i => i.size)) >= 200);
         const main = gs[0]; if (!main) return; const others = gs.slice(1).filter(g => { const r = Math.abs(g.v) / Math.max(1, Math.abs(main.v)); return r > 0.33 && r < 3; });
-        if (others.length) conf.push({ m, k, groups: [main, ...others] }); }); });
+        if (others.length) conf.push({ m, k, groups: [main, ...others], gap: Math.max(...others.map(g => Math.abs(g.v - main.v))) }); }); });
+      /* how much it matters: the gap against EBITDA, and at least Medium when it is a headline figure of the period the deal is priced on */
+      const c05Sev = c => SEV_MAX(sevBySize(c.gap, M.reported), c.k === M.basis && ['revenue', 'ebitda', 'adjEbitda'].includes(c.m) ? 'Medium' : null);
       const NAMES = { revenue: 'Revenue', ebitda: 'EBITDA', adjEbitda: 'Adjusted EBITDA', gp: 'Gross profit', cogs: 'Cost of revenue', opex: 'Operating expenses', netIncome: 'Net income' };
-      F('C05', 'Controls & data integrity', conf.length ? 'High' : null, 'Inconsistent figures across pages',
+      F('C05', 'Controls & data integrity', conf.length ? SEV_MAX(...conf.map(c05Sev)) : null, 'Inconsistent figures across pages',
         conf.length ? conf.map(c => `${NAMES[c.m] || c.m} ${c.k} appears as ${c.groups.map(g => fmtUSD(g.v)).join(' and ')}`).join('; ') + '.' : 'Every repeated figure agrees wherever it appears.',
-        { metric: `${conf.length} conflicts`, cites: conf.flatMap(c => c.groups.map(g => g.items[0].src)) }); }
+        { metric: `${conf.length} conflicts`, cites: conf.flatMap(c => c.groups.map(g => g.items[0].src)), issues: conf.map(c => ({ per: c.k, cites: c.groups.flatMap(g => g.items.map(i => i.src)) })) }); }
     { const hy = SM.periods.filter(p => p.type === 'H' && p.key !== 'LTM' && val('revenue', p.key) != null);
       const py = SM.periods.filter(p => p.type === 'P' && val('revenue', p.key) != null);
       if (hy.length >= 2 && py.length) {
@@ -4559,10 +4744,13 @@ function buildRecord(docs, mandate, S0, dec, rv) {
             { metric: `${pct(pc)} vs ${pct(g.pct)}`, cites: [g.src, src('revenue', z.key), src('revenue', pe.key)], data: { pc, market: g.pct } }); }
       }
       if (py.length && M.diligence != null && M.revenue) {
-        const pe = py[py.length - 1]; const pm = val('adjEbitda', pe.key) != null && val('revenue', pe.key) ? val('adjEbitda', pe.key) / val('revenue', pe.key) : null;
+        const pe = py[py.length - 1]; const pst = val('adjEbitdaPct', pe.key) != null && !(SM.pl.adjEbitdaPct[pe.key] || {}).computed ? val('adjEbitdaPct', pe.key) : null;
+        /* the margin the documents state for that year, citing its line; otherwise adjusted EBITDA over revenue, citing both */
+        const pm = pst != null ? pst : val('adjEbitda', pe.key) != null && val('revenue', pe.key) ? val('adjEbitda', pe.key) / val('revenue', pe.key) : null;
+        const pmCites = [pst != null ? src('adjEbitdaPct', pe.key) : null, src('adjEbitda', pe.key), src('revenue', pe.key)].filter(Boolean);
         const dil = L ? L.adjEBITDA / L.T.Revenue : M.diligence / M.revenue;
         if (pm != null) { const g = pm - dil;
-          F('C07', 'Projections', g > TH.marginHigh ? 'High' : g > TH.marginMed ? 'Medium' : null, 'Projected margin expansion', `Projected ${pe.label} EBITDA margin is ${pct(pm)} against a diligence-adjusted ${M.basisLabel} margin of ${pct(dil)}.`, { metric: `+${(g * 100).toFixed(1)} pts`, cites: [src('adjEbitda', pe.key)] }); }
+          F('C07', 'Projections', g > TH.marginHigh ? 'High' : g > TH.marginMed ? 'Medium' : null, 'Projected margin expansion', `Projected ${pe.label} adjusted EBITDA margin is ${pct(pm)} against a diligence-adjusted ${M.basisLabel} margin of ${pct(dil)}.`, { metric: `+${(g * 100).toFixed(1)} pts`, cites: pmCites }); }
       } }
     if (!L) { const lg = factsOf('largest').slice().sort((a, b) => b.pct - a.pct)[0];
       if (lg) F('C08', 'Revenue quality', lg.pct > TH.concHigh ? 'High' : lg.pct > TH.concMed ? 'Medium' : null, 'Stated customer concentration', `${lg.name || 'The largest customer'} is ${pct(lg.pct)} of revenue, ${lg.table ? (lg.shown != null ? 'computed from its revenue and total revenue in the customer table' : 'as shown in the customer table or chart') : 'as stated'}.`, { metric: pct(lg.pct), cites: [lg.src] }); }
@@ -4588,31 +4776,42 @@ function buildRecord(docs, mandate, S0, dec, rv) {
         { metric: `${conf.length} conflicts`, cites: conf.flatMap(c => c.list.map(x => x.src)) }); }
     { const hy = SM.periods.filter(p => p.type === 'H' && p.key !== 'LTM' && val('revenue', p.key) != null); const dn = [];
       for (let i = 1; i < hy.length; i++) if (val('revenue', hy[i].key) < val('revenue', hy[i - 1].key)) dn.push(hy[i]);
-      F('C09', 'Revenue quality', dn.length ? 'Medium' : null, 'Historical revenue decline', dn.length ? `Revenue fell in ${dn.map(p => p.label).join(', ')}.` : 'Revenue grew in every historical year shown.', { metric: `${dn.length} years`, cites: dn.map(p => src('revenue', p.key)) }); }
+      const drop = p => { const i = hy.indexOf(p); const a = val('revenue', hy[i - 1].key), z = val('revenue', p.key); return a ? (a - z) / a : 0; };
+      F('C09', 'Revenue quality', dn.length ? (dn.some(p => drop(p) >= 0.02) ? 'Medium' : 'Low') : null, 'Historical revenue decline', dn.length ? `Revenue fell in ${dn.map(p => `${p.label} (${(drop(p) * 100).toFixed(1)}%)`).join(', ')}.` : 'Revenue grew in every historical year shown.', { metric: `${dn.length} years`, cites: dn.flatMap(p => [src('revenue', hy[hy.indexOf(p) - 1].key), src('revenue', p.key)]) }); }
     if (M.recon && M.recon.periods.length >= 2) {
       const ks = M.recon.periods.map(p => p.key); const i = ks.indexOf(M.bridgeCol);
       /* like for like: pro forma items (shown only for the latest period) are left out of both sides */
       if (i > 0) { const pf = M.addbacks.some(a => a.rule === 'K4'); const tot = k => M.addbacks.filter(a => a.rule !== 'K4').reduce((s, a) => s + (a.values[k] || 0), 0); const now = tot(ks[i]), then = tot(ks[i - 1]);
-        F('C10', 'Earnings quality', then > 0 && now / then > 1.5 ? 'Medium' : null, 'Add-backs growing', `Add-backs${pf ? ', excluding pro forma items,' : ''} are ${fmtUSD(now)} in ${M.recon.periods[i].label} vs ${fmtUSD(then)} in ${M.recon.periods[i - 1].label}${then > 0 ? `, ${(now / then).toFixed(1)}x` : ''}.`, { metric: then > 0 ? (now / then).toFixed(1) + 'x' : 'n/a', cites: M.recon.totalRow ? [M.recon.totalRow.src] : [] }); }
+        F('C10', 'Earnings quality', then > 0 && now / then > 1.5 ? 'Medium' : null, 'Add-backs growing', `Add-backs${pf ? ', excluding pro forma items,' : ''} are ${fmtUSD(now)} in ${M.recon.periods[i].label} vs ${fmtUSD(then)} in ${M.recon.periods[i - 1].label}${then > 0 ? `, ${(now / then).toFixed(1)}x` : ''}.`, { metric: then > 0 ? (now / then).toFixed(1) + 'x' : 'n/a', cites: [...(M.recon.totalRow ? [M.recon.totalRow.src] : []), ...M.addbacks.filter(a => a.rule !== 'K4' && (a.values[ks[i]] || a.values[ks[i - 1]])).map(a => a.src)].filter(Boolean) }); }
     }
     { const inc = M.addbacks.filter(a => a.rule === 'K5' && a.amount > 0);
       F('C11', 'Earnings quality', inc.length ? 'High' : null, 'Income added back', inc.length ? `${inc.map(a => `${a.label} (${fmtUSD(a.amount)})`).join('; ')} is added back, though it is income already counted in EBITDA.` : 'No income items are added back.', { metric: fmtUSD(inc.reduce((s, a) => s + a.amount, 0)), cites: inc.map(a => a.src), impact: inc.length ? { kind: 'ebitda', amount: -inc.reduce((s, a) => s + a.amount, 0), note: 'Income add-back reversed' } : null }); }
     { const mm = [];
       SM.periods.forEach(p => { const k = p.key; const r = val('revenue', k);
         [['gmPct', 'gp', 'Gross margin'], ['ebitdaPct', 'ebitda', 'EBITDA margin'], ['adjEbitdaPct', 'adjEbitda', 'Adjusted EBITDA margin']].forEach(([pm, m, name]) => {
-          const st = val(pm, k), num = val(m, k); if (st == null || num == null || !r) return; const calc = num / r;
-          if (Math.abs(st - calc) > 0.005) mm.push({ k, name, st, calc, src: src(pm, k) }); }); });
-      F('C13', 'Controls & data integrity', mm.length ? 'Medium' : null, 'Stated margins do not match', mm.length ? mm.map(x => `${x.name} ${x.k} stated ${pct(x.st)}, computes to ${pct(x.calc)}`).join('; ') + '.' : 'Stated margins match the numbers.', { metric: `${mm.length} rows`, cites: mm.map(x => x.src) }); }
+          const st = val(pm, k), num = val(m, k); if (st == null || num == null || !r) return;
+          /* only a margin and a profit line the documents both state: one worked out from the other always matches */
+          if (SM.pl[pm][k].computed || SM.pl[m][k].computed) return; const calc = num / r;
+
+          /* within the rounding of the stated margin and of the two figures it divides */
+          const o = SM.pl[pm][k], on = SM.pl[m][k], orv = SM.pl.revenue[k];
+          const tol = (o.prec != null ? o.prec : (Math.abs(st * 100 - Math.round(st * 100)) < 1e-6 ? 0.005 : 0.0005)) + (precOfPl(on) + Math.abs(calc) * precOfPl(orv)) / Math.abs(r) + 1e-9;
+          if (Math.abs(st - calc) > tol) mm.push({ k, name, st, calc, num, r, line: PL_LABEL[m], srcs: [src(pm, k), src(m, k), src('revenue', k)].filter(Boolean) }); }); });
+      /* a ratio that does not match its figures is an inconsistency, at most Medium; a wrong dollar figure behind it is graded by its own size in C04, C05 or C26 */
+      F('C13', 'Controls & data integrity', mm.length ? SEV_MAX(...mm.map(x => sevBySize((x.st - x.calc) * x.r, M.reported))) === 'Low' ? 'Low' : 'Medium' : null, 'Stated margins do not match', mm.length ? mm.map(x => `${x.name} ${(SM.periods.find(q => q.key === x.k) || {}).label || x.k} is stated as ${pct(x.st)}, but ${x.line} of ${fmtUSD(x.num)} over revenue of ${fmtUSD(x.r)} is ${pct(x.calc)}`).join('; ') + '. Ask which figure is right.' : 'Every stated margin matches its profit line over revenue.', { metric: `${mm.length} rows`, cites: mm.flatMap(x => x.srcs), issues: mm.map(x => ({ per: x.k, cites: x.srcs })) }); }
     { const xf = M.addbacks.filter(a => a.accepted && a.xflags && a.xflags.length);
       F('C23', 'Earnings quality', xf.length ? 'Low' : null, 'Add-backs flagged by the cross-check', xf.length ? xf.map(a => `${a.label}: ${a.xflags.join(' ')}`).join(' ') : 'The cross-check found nothing further in the accepted add-backs.', { metric: fmtUSD(xf.reduce((s, a) => s + a.amount, 0)), cites: xf.map(a => a.src).concat(xf.map(a => a.footnoteSrc).filter(Boolean)) }); }
     { const rs = M.addbacks.filter(a => a.resorted);
       if (rs.length) F('C24', 'Earnings quality', 'Low', 'Add-backs re-sorted by the cross-check', rs.map(a => `${a.label}: from ${a.resorted.from} to ${a.resorted.to}.`).join(' '), { metric: `${rs.length}`, cites: rs.map(a => a.footnoteSrc || a.src) }); }
     { const rc = M.addbacks.filter(a => a.recurring);
-      F('C14', 'Earnings quality', rc.length ? 'Medium' : null, '"Non-recurring" items that recur', rc.length ? `${rc.map(a => a.label).join('; ')} is added back in every period shown.` : 'No "one-time" add-back repeats every period.', { metric: fmtUSD(rc.reduce((s, a) => s + a.amount, 0)), cites: rc.map(a => a.src), impact: rc.length ? { kind: 'ebitda', amount: -rc.reduce((s, a) => s + a.amount, 0), note: 'Recurring cost treated as recurring' } : null }); }
-    { const OP = /\b(overtime|seasonal|storm|weather|wages?|hourly|temporary (?:labor|staff(?:ing)?|help|workers)|temp (?:labor|staff(?:ing)?)|staffing agenc\w*|contract labor|repairs?(?: and maintenance)?|maintenance|marketing|advertising|bad debts?|inventory (?:write[- ]?(?:downs?|offs?)|reserves?|obsolescence)|price concessions?|rebates?|discounts?|warranty (?:costs?|claims?|expenses?))\b/i;
-      const OWN = /\b(owner|officer|shareholder|founder|executive|ceo|related[- ]party|family|software|erp|implementation|system)\b/i;
-      const op = M.addbacks.filter(a => a.amount > 0 && OP.test(a.label || '') && !OWN.test(a.label || '') && a.rule !== 'K4' && a.rule !== 'K5' && !a.recurring);
-      if (M.addbacks.length) F('C21', 'Earnings quality', op.length ? 'Medium' : null, 'Operating costs added back', op.length ? `${op.map(a => `${a.label} (${fmtUSD(a.amount)})`).join('; ')} ${op.length === 1 ? 'is' : 'are'} added back as non-recurring, but ${op.length === 1 ? 'it reads' : 'they read'} as a normal cost of running the business. Ask for evidence that ${op.length === 1 ? 'it' : 'they'} will not recur before accepting ${op.length === 1 ? 'it' : 'them'}.` : 'No add-back reads as an ordinary operating cost.', { metric: fmtUSD(op.reduce((s, a) => s + a.amount, 0)), cites: op.map(a => a.src) }); }
+      const rcTxt = a => a.cls === 'Litigation & transaction' ? `${a.label} is a legal or transaction cost added back in every period shown${a.footnote ? ', and its note does not say the matter is resolved' : ''}.${/sale process|current (?:sale|transaction)|this transaction|sell-?side|investment bank/i.test(a.label + ' ' + (a.footnote || '')) ? ' Part of it is for the current sale process, which is one-time: once the seller splits that part out, it can be approved.' : ''}` : `${a.label} is added back in every period shown.`;
+      F('C14', 'Earnings quality', rc.length ? 'Medium' : null, '"Non-recurring" items that recur', rc.length ? rc.map(rcTxt).join(' ') : 'No "one-time" add-back repeats every period.', { metric: fmtUSD(rc.reduce((s, a) => s + a.amount, 0)), cites: rc.map(a => a.src), impact: rc.length ? { kind: 'ebitda', amount: -rc.reduce((s, a) => s + a.amount, 0), note: 'Recurring cost treated as recurring' } : null }); }
+    { const un = M.addbacks.filter(a => a.rule === 'K0' && a.amount > 0 && !a.accepted);
+      if (M.addbacks.length) F('C25', 'Earnings quality', un.length ? 'Medium' : null, 'Add-backs no rule recognizes', un.length ? `${un.map(a => `${a.label} (${fmtUSD(a.amount)})`).join('; ')} ${un.length === 1 ? 'is' : 'are'} not a kind of add-back the rules recognize, and the documents do not explain ${un.length === 1 ? 'it' : 'them'}. Left out of diligence EBITDA until the seller provides support; the deal team can approve ${un.length === 1 ? 'it' : 'them'} then.` : 'Every add-back is a kind the rules recognize.',
+        { metric: fmtUSD(un.reduce((t, a) => t + a.amount, 0)), cites: un.map(a => a.src), impact: un.length ? { kind: 'ebitda', amount: -un.reduce((t, a) => t + a.amount, 0), note: 'Unrecognized add-backs excluded until supported' } : null }); }
+    { const op = M.addbacks.filter(a => a.opCost);
+      const opOut = op.filter(a => !a.accepted);
+      if (M.addbacks.length) F('C21', 'Earnings quality', op.length ? 'Medium' : null, 'Operating costs added back', op.length ? `${op.map(a => `${a.label} (${fmtUSD(a.amount)})`).join('; ')} ${op.length === 1 ? 'reads' : 'read'} as a normal cost of running the business. ${opOut.length === op.length ? `Left out of diligence EBITDA until the seller shows ${op.length === 1 ? 'it' : 'they'} will not recur; the deal team can approve ${op.length === 1 ? 'it' : 'them'} then.` : opOut.length ? `${opOut.map(a => a.label).join('; ')} ${opOut.length === 1 ? 'is' : 'are'} left out of diligence EBITDA until supported; the rest ${op.length - opOut.length === 1 ? 'has' : 'have'} been approved by the deal team.` : 'The deal team has approved them.'}` : 'No add-back reads as an ordinary operating cost.', { metric: fmtUSD(op.reduce((t, a) => t + a.amount, 0)), cites: op.map(a => a.src), impact: opOut.length ? { kind: 'ebitda', amount: -opOut.reduce((t, a) => t + a.amount, 0), note: 'Operating costs excluded until supported' } : null }); }
   }
 
   /* the text and the statements disagree on the same figure */
@@ -4620,6 +4819,76 @@ function buildRecord(docs, mandate, S0, dec, rv) {
     if (textChecks.length || bsTextChecks.length) F('C16', 'Controls & data integrity', bad.length ? 'Medium' : null, 'Text and statements disagree',
       bad.length ? bad.map(c => `${c.label.charAt(0).toUpperCase() + c.label.slice(1)}: ${c.fmt(c.text)} in the text, ${c.fmt(c.stmt)} in ${c.against}`).join('; ') + `. The ${bad.every(c => c.against === 'the chart') ? 'chart' : bad.some(c => c.against === 'the chart') ? 'statement and chart' : 'statement'} figures are used.` : `Every figure stated in the text matches ${textChecks.length && bsTextChecks.length ? 'the statements and the balance sheet' : bsTextChecks.length ? 'the balance sheet' : 'the statements'}.`,
       { metric: `${bad.length} of ${textChecks.length + bsTextChecks.length}`, cites: bad.flatMap(c => [c.textSrc, c.stmtSrc]).filter(Boolean) }); }
+  /* C26: every total and subtotal row adds up to the lines above it; C27: every growth row matches the figures it
+     describes. Both within the rounding of every printed figure used. A total whose lines cannot be identified (no run of
+     the rows above it adds up to it in most columns) is not tested rather than guessed at. */
+  { const TOT = /^(?:sub-?)?total\b|\btotal$|^(?:pro forma )?adj(?:usted|\.)\s|\bless\b|^net (?:debt|working capital)\b/i, GR = /\bgrowth\b|% change|change %|\by\/?o\/?y\b|increase \(decrease\)/i;
+    const base = M ? M.reported : L ? L.T.EBITDA : null; let h = v => Math.pow(10, -decsOf(v)) / 2;
+    const at = (r, i) => (r.dash && r.dash[i]) || r.values[i] == null || !isFinite(r.values[i]) ? 0 : r.values[i];
+    const cite = (r, i) => (r.srcs && r.srcs[i]) || r.src || null;
+    const tb = [], gb = []; const seen = new Set();
+    (X.blocks || []).forEach(b => { if (b.prose || b.xbrl || b.isBS || b.sideways || !b.rows || b.rows.length < 3 || !b.periods) return;
+      const nc = b.periods.length, u = b.units || 1; const td = tableDec(b, false), tp = tableDec(b, true);
+      h = v => Math.pow(10, -Math.max(decsOf(v), td)) / 2; const hp = v => Math.pow(10, -Math.max(decsOf(v), tp)) / 2;
+      b.rows.forEach((t, ti) => { const lab = String(t.label || '').trim();
+        if (!t.pct && TOT.test(lab)) {
+          const cols = [...Array(nc).keys()].filter(i => t.values[i] != null && isFinite(t.values[i]) && !(t.dash && t.dash[i])); if (!cols.length) return;
+          const above = []; for (let j = ti - 1; j >= 0 && above.length < 14; j--) { const r = b.rows[j]; if (r.pct || !r.values.some(v => v != null && isFinite(v))) continue; above.unshift(r); }
+          const fit = (W, i) => { const sum = W.reduce((x, r) => x + at(r, i), 0); return { sum, ok: Math.abs(sum - t.values[i]) <= W.reduce((x, r) => x + h(at(r, i)), 0) + h(t.values[i]) + 1e-9 }; };
+          let best = null; for (let k = 2; k <= above.length; k++) { const W = above.slice(-k); const ok = cols.filter(i => fit(W, i).ok).length; if (!best || ok > best.ok) best = { W, ok }; }
+          if (!best) return; let bad = [];
+          if (cols.length >= 2 && best.ok >= Math.ceil(cols.length / 2) && best.ok < cols.length) bad = cols.filter(i => !fit(best.W, i).ok).map(i => ({ i, W: best.W }));
+          else if (cols.length === 1 && best.ok === 0) { const i = cols[0];
+            /* one column: the total covers the run of lines directly above it, back to the previous total or headline line
+               ("EBITDA, as reported") or the top of the table */
+            const ANCH = /^(revenue|ebitda|gp|adjEbitda|netIncome|operatingIncome)$/; const run = [];
+            for (let j = above.length - 1; j >= 0; j--) { const r = above[j]; if (ANCH.test(r.metric || '') || TOT.test(String(r.label || '').trim())) break; run.unshift(r); }
+            if (run.length >= 2 && run.length === above.length - (above.length - run.length) && !fit(run, i).ok && Math.abs(fit(run, i).sum - t.values[i]) <= Math.abs(t.values[i]) * 0.5) bad = [{ i, W: run }];
+            else { let nearW = null, nd = Infinity;
+              for (let k = 2; k <= above.length; k++) { const W = above.slice(-k); const d = Math.abs(fit(W, i).sum - t.values[i]) / Math.max(1, Math.abs(t.values[i])); if (d < nd) { nd = d; nearW = W; } }
+              if (nearW && nd <= 0.03 && !(run.length >= 2 && fit(run, i).ok)) bad = [{ i, W: nearW }]; } }
+          bad.forEach(({ i, W }) => { const key = lab + '|' + b.periods[i].key + '|' + t.values[i]; if (seen.has(key)) return; seen.add(key);
+            const sum = fit(W, i).sum; tb.push({ label: lab, pk: b.periods[i].key, per: b.periods[i].label, stated: t.values[i] * u, calc: sum * u, n: W.length, cites: [cite(t, i), ...W.map(r => cite(r, i))].filter(Boolean) }); }); }
+        if (t.pct && GR.test(lab) && !t.metric) { let vi = ti - 1; while (vi >= 0 && b.rows[vi].pct) vi--; if (vi < 0) return; const v = b.rows[vi];
+          for (let i = 1; i < nc; i++) { const p = b.periods[i], q = b.periods[i - 1]; if (!(p.year && q.year && p.year - q.year === 1)) continue;
+            const a = v.values[i - 1], z = v.values[i], st = t.values[i]; if ([a, z, st].some(x => x == null || !isFinite(x)) || (t.dash && t.dash[i]) || (v.dash && (v.dash[i] || v.dash[i - 1])) || !a) continue;
+            const calc = z / a - 1; const tol = hp(st) / 100 + (h(z) + Math.abs(z / a) * h(a)) / Math.abs(a) + 1e-9;
+            const key = 'g|' + String(v.label) + '|' + p.key + '|' + st; if (Math.abs(st / 100 - calc) > tol && !seen.has(key)) { seen.add(key);
+              gb.push({ label: String(v.label || '').trim(), pk: p.key, per: p.label, prev: q.label, st: st / 100, calc, gap: Math.abs(st / 100 - calc) * Math.abs(a) * u, cites: [cite(t, i), cite(v, i - 1), cite(v, i)].filter(Boolean) }); } } } }); });
+    const sz = g => base ? sevBySize(g, base) : 'Medium';
+    if ((X.blocks || []).length) F('C26', 'Controls & data integrity', tb.length ? SEV_MAX(...tb.map(x => sz(x.stated - x.calc))) : null, 'Totals do not add up', tb.length ? tb.map(x => `${x.label} ${x.per} is stated as ${fmtUSD(x.stated)}, but the ${x.n} lines above it add to ${fmtUSD(x.calc)}, ${fmtUSD(Math.abs(x.stated - x.calc))} apart`).join('; ') + '. Ask which figure is right.' : 'Every total and subtotal adds up to its lines within rounding.',
+      { metric: `${tb.length} totals`, cites: tb.flatMap(x => x.cites), issues: tb.map(x => ({ per: x.pk, cites: x.cites })) });
+    if (gb.length || (X.blocks || []).some(b => (b.rows || []).some(r => r.pct && GR.test(String(r.label || ''))))) F('C27', 'Controls & data integrity', gb.length ? (SEV_MAX(...gb.map(x => sz(x.gap))) === 'Low' ? 'Low' : 'Medium') : null, 'Stated growth rates do not match', gb.length ? gb.map(x => `${x.label} growth for ${x.per} is stated as ${(x.st * 100).toFixed(1)}%, but ${x.per} over ${x.prev} is ${(x.calc * 100).toFixed(1)}%`).join('; ') + '. Ask which figure is right.' : 'Every stated growth rate matches the figures it describes within rounding.',
+      { metric: `${gb.length} rates`, cites: gb.flatMap(x => x.cites), issues: gb.map(x => ({ per: x.pk, cites: x.cites })) }); }
+  /* C31: a column heading the documents cannot settle: every year it leaves as either actual or projected */
+  { const hs = (X.facts || []).filter(f => f.kind === 'hdrTwoWays' && !f.settled); const hit = hs.map(f => ({ f, a: hdrAmbig(f, M, SM) })).filter(x => x.a);
+    if (hs.length) F('C31', 'Controls & data integrity', hit.length ? 'Medium' : null, 'Column headings read two ways', hit.length ? hit.map(({ f, a }) => `The column headings "${f.text.match(/"([^"]+)"/) ? f.text.match(/"([^"]+)"/)[1] : ''}" on page ${f.src && f.src.p ? f.src.p : '?'} can be read two ways: ${a.yrs.map(y => `${y.year} is read as ${y.now} but could be ${y.other}`).join('; ')}.${a.basis ? ` The deal is priced on ${a.basis.now}${a.basis.other ? `; in the other reading it would be priced on ${a.basis.other}` : `, which the other reading treats as projected`}.` : ''}`).join(' ') + ' Confirm with the seller which columns are actual before relying on these figures.' : 'No column heading leaves a year unclear.',
+      { metric: `${hit.reduce((t, x) => t + x.a.yrs.length, 0)} years`, cites: hit.map(x => x.f.src).filter(Boolean) }); }
+  /* C29: LTM cross-foots: last full year plus this year-to-date less last year-to-date, within rounding */
+  { const cf = []; const base = M ? M.reported : L ? L.T.EBITDA : null; let tested = 0;
+    (X.blocks || []).forEach(b => { if (!b.ytd || !b.periods) return; const u = b.units || 1; const td = Math.max(tableDec(b, false), ...b.ytd.rows.flatMap(r => r.pct ? [] : (r.values || []).map(decsOf))); const h = v => Math.pow(10, -Math.max(decsOf(v), td)) / 2;
+      const li = b.periods.findIndex(p => p.key === 'LTM'); if (li < 0) return;
+      const Y = b.ytd.periods; const ci = Y.reduce((bi, p, i) => p.type !== 'YTD' ? bi : bi < 0 || p.date > Y[bi].date ? i : bi, -1); if (ci < 0) return; const cur = Y[ci];
+      if (b.periods[li].date && cur.date.length > 4 && b.periods[li].date !== cur.date) return;
+      const pd = (+cur.date.slice(0, 4) - 1) + cur.date.slice(4); const pi = Y.findIndex(p => p.type === 'YTD' && p.date === pd); if (pi < 0) return;
+      const fi = b.periods.findIndex(p => p.key === (+cur.date.slice(0, 4) - 1) + 'A'); if (fi < 0) return;
+      b.rows.forEach((r, ri) => { if (r.pct) return; const y = b.ytd.rows[ri]; const L0 = r.values[li], F0 = r.values[fi], yc = y.values[ci], yp = y.values[pi];
+        if ([L0, F0, yc, yp].some(v => v == null || !isFinite(v)) || (r.dash && (r.dash[li] || r.dash[fi]))) return; tested++;
+        const calc = F0 + yc - yp; if (Math.abs(L0 - calc) > h(L0) + h(F0) + h(yc) + h(yp) + 1e-9)
+          cf.push({ label: String(r.label || '').trim(), ltm: b.periods[li].label, fy: b.periods[fi].label, cy: cur.label, py: Y[pi].label, stated: L0 * u, calc: calc * u, cites: [(r.srcs && r.srcs[li]) || r.src, (r.srcs && r.srcs[fi]) || r.src, y.srcs[ci], y.srcs[pi]].filter(Boolean) }); }); });
+    if (tested) F('C29', 'Controls & data integrity', cf.length ? SEV_MAX(...cf.map(x => base ? sevBySize(x.stated - x.calc, base) : 'Medium')) : null, 'LTM does not cross-foot', cf.length ? cf.map(x => `${x.label} ${x.ltm} is stated as ${fmtUSD(x.stated)}, but ${x.fy} plus ${x.cy} less ${x.py} is ${fmtUSD(x.calc)}, ${fmtUSD(Math.abs(x.stated - x.calc))} apart`).join('; ') + '. Ask how the LTM figures were built.' : `Every LTM figure equals the last full year plus this year-to-date less last year-to-date, within rounding (${tested} lines).`,
+      { metric: `${cf.length} of ${tested}`, cites: cf.flatMap(x => x.cites), issues: cf.map(x => ({ per: 'LTM', cites: x.cites })) }); }
+  /* C30: ending cash on the cash flow statement equals cash on the balance sheet at the same date */
+  { const ec = SM && SM.pl.endCash; const out = []; let tested = 0;
+    if (ec) { const bsCash = []; const CASH = /^cash(?: and (?:cash )?equivalents| and equivalents)?$/;
+      X.blocks.filter(b => b.isBS && b.periods && b.rows).forEach(b => { const rs = b.rows.filter(r => CASH.test(normLabel(r.label || ''))); if (!rs.length) return;
+        b.periods.forEach((p, i) => { const vs = rs.map(r => r.values[i]); if (vs.some(v => v == null || !isFinite(v))) return; bsCash.push({ key: p.key, date: p.date || null, v: vs.reduce((t, v) => t + v, 0) * (b.units || 1), tol: rs.length * (b.units || 1) * Math.pow(10, -Math.max(tableDec(b, false), ...vs.map(decsOf))) / 2, src: (rs[0].srcs && rs[0].srcs[i]) || rs[0].src }); }); });
+      const ci = X.bsItems.filter(i => i.cls === 'Cash'); if (ci.length && X.bsItems[0].asOf) bsCash.push({ key: null, date: X.bsItems[0].asOf, v: ci.reduce((t, i) => t + i.value, 0), tol: ci.length * roundUnit(X.bsItems.map(i => i.value)) / 2, src: ci[0].src });
+      Object.entries(ec).forEach(([k, o]) => { const per = SM.periods.find(p => p.key === k) || {}; if (o.computed) return;
+        const m = bsCash.find(c => c.key && c.key === k) || bsCash.find(c => c.date && per.date && c.date === per.date); if (!m) return; tested++;
+        if (Math.abs(o.v - m.v) > precOfPl(o) + m.tol + 0.5) out.push({ pk: k, per: per.label || k, cf: o.v, bs: m.v, cites: [o.src, m.src].filter(Boolean) }); }); }
+    if (tested) F('C30', 'Controls & data integrity', out.length ? SEV_MAX(...out.map(x => M ? sevBySize(x.cf - x.bs, M.reported) : 'Medium')) : null, 'Ending cash does not match the balance sheet', out.length ? out.map(x => `Cash at the end of ${x.per} is ${fmtUSD(x.cf)} on the cash flow statement but ${fmtUSD(x.bs)} on the balance sheet, ${fmtUSD(Math.abs(x.cf - x.bs))} apart`).join('; ') + '. Ask which is right.' : 'Ending cash on the cash flow statement matches balance sheet cash at every date both give.',
+      { metric: `${out.length} of ${tested}`, cites: out.flatMap(x => x.cites), issues: out.map(x => ({ per: x.pk, cites: x.cites })) }); }
   /* cross-document tie-outs */
   if (L && M && M.basis === 'LTM') {
     if (M.revenue != null) { const d = pctDiff(M.revenue, L.T.Revenue);
@@ -4636,7 +4905,7 @@ function buildRecord(docs, mandate, S0, dec, rv) {
       const checks = [['Cash', cimSum('Cash'), ledSum('Cash')], ['Funded debt', cimSum('Debt'), ledSum('Debt')], ['Accounts receivable', arC ? arC.value : null, arL ? L.bsv[arL][asOf] : null],
         ['Net working capital', statementNWC(X.bsItems, dec), L.lines.filter(l => nwcInDef('deal', L.cls[l], l, dec, null)).reduce((t, l) => t + nwcSign(L.cls[l]) * (((L.bsv[l] || {})[asOf]) || 0), 0)]].filter(c => c[1] != null && c[2] != null);
       const bad = checks.filter(c => pctDiff(c[1], c[2]) > 0.01 && Math.abs(c[1] - c[2]) > 2000);
-      F('X03', 'Controls & data integrity', bad.length ? 'Medium' : null, `${srcDoc.short} balance sheet vs ledger`, bad.length ? bad.map(c => `${c[0]}: ${srcDoc.short} ${fmtUSD(c[1])}, ledger ${fmtUSD(c[2])}`).join('; ') + '.' : `Cash, receivables, funded debt and NWC agree at ${monthLabel(asOf)} within rounding.`, { metric: `${bad.length} of ${checks.length}`, cites: X.bsItems.filter(i => ['Cash', 'Debt'].includes(i.cls) || /receivable/i.test(i.label)).map(i => i.src), data: checks });
+      F('X03', 'Controls & data integrity', bad.length ? 'Medium' : null, `${srcDoc.short} balance sheet vs ledger`, bad.length ? bad.map(c => `${c[0]}: ${srcDoc.short} ${fmtUSD(c[1])}, ledger ${fmtUSD(c[2])}`).join('; ') + '.' : `Cash, receivables, funded debt and NWC agree at ${monthLabel(asOf)} within 1% (or $2,000).`, { metric: `${bad.length} of ${checks.length}`, cites: X.bsItems.filter(i => ['Cash', 'Debt'].includes(i.cls) || /receivable/i.test(i.label)).map(i => i.src), data: checks });
     }
   }
   /* proof of cash: bank statements against the books */
@@ -4667,7 +4936,13 @@ function buildRecord(docs, mandate, S0, dec, rv) {
     /* B03: loan payments out of the bank with no debt on the balance sheet */
     { const paid = poc.loanPays.reduce((s, t) => s - t.amount, 0);
       const bsDebt = L ? L.lines.filter(l => L.cls[l] === 'Debt').reduce((s, l) => s + Math.abs((L.bsv[l] || {})[L.last] || 0), 0) : X.bsItems.filter(i => i.cls === 'Debt').reduce((s, i) => s + i.value, 0);
-      if (poc.loanPays.length) F('B03', 'Debt & liabilities', paid > 5000 && bsDebt < 1 ? 'High' : null, 'Loan payments vs recorded debt',
+      /* with debt on the balance sheet, payments to a lender no debt line, confirmation or document names */
+      const lenderNames = [...(L ? L.lines.filter(l => L.cls[l] === 'Debt') : []), ...(L ? L.debt.rows.flatMap(r => [r.facility, r.lender]) : []), ...X.bsItems.filter(i => i.cls === 'Debt').map(i => i.label), ...factsOf('debtMention').map(f => f.text)].filter(Boolean);
+      const stray = bsDebt >= 1 ? unmatchedLoanPays(poc.loanPays, lenderNames) : []; const strayPaid = stray.reduce((t, x) => t - x.amount, 0);
+      if (bsDebt >= 1 && strayPaid > 5000) F('B03', 'Debt & liabilities', 'Medium', 'Loan payments vs recorded debt',
+        `${stray.length} loan payment${stray.length > 1 ? 's' : ''} totalling ${fmtUSD(strayPaid)} went to ${[...new Set(stray.map(t => t.desc))].slice(0, 3).map(x => `"${x}"`).join(', ')}, a lender that no debt line, lender confirmation or document names. Ask whether there is debt the balance sheet does not carry.`,
+        { metric: fmtUSD(strayPaid), cites: stray.slice(0, 6).map(t => t.src) });
+      else if (poc.loanPays.length) F('B03', 'Debt & liabilities', paid > 5000 && bsDebt < 1 ? 'High' : null, 'Loan payments vs recorded debt',
         paid > 5000 && bsDebt < 1 ? `${poc.loanPays.length} loan payment${poc.loanPays.length > 1 ? 's' : ''} totalling ${fmtUSD(paid)} left the bank, but the balance sheet records no debt. ${[...new Set(poc.loanPays.map(t => t.desc))].slice(0, 3).map(x => `"${x}"`).join(', ')}.`
           : `${fmtUSD(paid)} of loan payments, against ${fmtUSD(bsDebt)} of debt on the balance sheet.`,
         { metric: fmtUSD(paid), cites: paid > 5000 && bsDebt < 1 ? poc.loanPays.slice(0, 6).map(t => t.src) : [] }); }
@@ -4691,7 +4966,7 @@ function buildRecord(docs, mandate, S0, dec, rv) {
   }
   if (L && L.customers.list[0]) { const lg = factsOf('largest').filter(f => !f.name || L.customers.list[0].name.toLowerCase().startsWith(String(f.name).toLowerCase().slice(0, 10)));
     if (lg.length) { const d = Math.abs(lg[0].pct - L.customers.list[0].share);
-      F('X06', 'Revenue quality', d > 0.02 ? 'Medium' : null, 'Stated concentration vs ledger', `Documents state ${(lg[0].pct * 100).toFixed(0)}% for the largest customer; the ledger shows ${(L.customers.list[0].share * 100).toFixed(1)}%.`, { metric: `${(d * 100).toFixed(1)} pts`, cites: lg.map(f => f.src) }); } }
+      F('X06', 'Revenue quality', d > 0.02 ? 'Medium' : null, 'Stated concentration vs ledger', `Documents state ${(v => Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1))(Math.round(lg[0].pct * 1000) / 10)}% for the largest customer; the ledger shows ${(L.customers.list[0].share * 100).toFixed(1)}%.`, { metric: `${(d * 100).toFixed(1)} pts`, cites: lg.map(f => f.src), evidence: L.ttmEntries.filter(r => r.category === 'Revenue' && r.counterparty === L.customers.list[0].name).sort((a, b) => b.amount - a.amount).slice(0, 25).map(r => ({ date: r.date, id: r.entry_id, account: r.account + ' ' + r.account_name, desc: r.description, cp: r.counterparty, amount: r.amount, src: r.src || null })) }); } }
 
   /* headline numbers */
   const reported = L ? L.T.EBITDA : M ? M.reported : null;
@@ -4754,9 +5029,29 @@ function buildRecord(docs, mandate, S0, dec, rv) {
     X.blocks.filter(b => b.isBS).forEach(b => b.rows.forEach(r => { const l = normLabel(r.label || ''); const vs = (r.values || []).filter(v => v != null); if (!vs.length) return; const v = { label: l, value: vs[vs.length - 1] * (b.units || 1), src: r.src };
       if (!A && /^total assets$/.test(l)) A = v; else if (!LE && /^total liabilities and/.test(l)) LE = v; else if (!Li && /^total liabilities$/.test(l)) Li = v; else if (!Eq && /^total (stockholders|shareholders|members?|partners)?'?s?'? ?equity/.test(l)) Eq = v; }));
     const rhs = LE ? LE.value : Li && Eq ? Li.value + Eq.value : null;
-    if (A && rhs != null) { const d = A.value - rhs; dataChecks.push(Math.abs(d) <= Math.max(1000, Math.abs(A.value) * 0.005) ? { status: 'ok', text: `The balance sheet balances: total assets ${fmtUSD(A.value)} equal liabilities and equity.`, src: A.src } : { status: 'warn', text: `The balance sheet does not balance: total assets ${fmtUSD(A.value)} vs liabilities and equity ${fmtUSD(rhs)} (${fmtUSD(d)} apart). A figure may be misread.`, src: A.src }); } }
+    /* every date a balance sheet table gives, not only the latest */
+    const bsDates = []; X.blocks.filter(b => b.isBS && b.periods && b.periods.length && b.rows).forEach(b => { const fr = re => b.rows.find(r => re.test(normLabel(r.label || '')));
+      const a = fr(/^total assets$/), le = fr(/^total liabilities and/), li = fr(/^total liabilities$/), eq = b.rows.find(r => /^total (?:(?:stockholders|shareholders|members?|partners)'?s?'? )?(?:equity|deficit|capital)/.test(normLabel(r.label || '')) && !/liabilities/.test(normLabel(r.label || '')));
+      if (!a || !(le || (li && eq))) return; const u = b.units || 1; const td = tableDec(b, false); const h = v => Math.pow(10, -Math.max(decsOf(v), td)) / 2; const c = (r, i) => (r.srcs && r.srcs[i]) || r.src || null;
+      b.periods.forEach((p, i) => { const av = a.values[i], rv = le ? le.values[i] : (li.values[i] != null && eq.values[i] != null ? li.values[i] + eq.values[i] : null); if (av == null || rv == null || !isFinite(av) || !isFinite(rv)) return;
+        bsDates.push({ label: p.label, A: av * u, rhs: rv * u, tol: (h(av) + (le ? h(le.values[i]) : h(li.values[i]) + h(eq.values[i]))) * u + 0.5, cites: (le ? [c(a, i), c(le, i)] : [c(a, i), c(li, i), c(eq, i)]).filter(Boolean) }); }); });
+    const bsOff = bsDates.filter(x => Math.abs(x.A - x.rhs) > x.tol);
+    if (A && rhs != null) { const d = A.value - rhs;
+      /* each printed total is rounded to the statement's unit (to the nearest $1,000 in a table in thousands), so the two
+         sides can differ by half a unit for each total compared, and by nothing more */
+      const same = X.bsItems.filter(i => i.src && A.src && i.src.d === A.src.d).map(i => i.value).concat([A.value, LE ? LE.value : Li.value, LE ? null : Eq.value].filter(v => v != null));
+      const unit = roundUnit(same), tol = Math.max(1, unit * 0.5 * (LE ? 2 : 3));
+      const rhsTxt = LE ? `total liabilities and equity ${fmtUSD(rhs)}` : `total liabilities ${fmtUSD(Li.value)} plus equity ${fmtUSD(Eq.value)}, ${fmtUSD(rhs)}`;
+      dataChecks.push(Math.abs(d) <= tol ? { status: 'ok', text: `The balance sheet balances: total assets ${fmtUSD(A.value)}; ${rhsTxt}${Math.abs(d) >= 1 ? ` (${fmtUSD(Math.abs(d))} apart, within the rounding of the printed totals)` : ''}.`, src: A.src }
+        : { status: 'warn', text: `The balance sheet does not balance: total assets ${fmtUSD(A.value)}; ${rhsTxt}, ${fmtUSD(Math.abs(d))} apart, more than rounding can explain. Check both totals against the page; if they are read correctly, the statement itself does not balance.`, src: A.src });
+      if (Math.abs(d) > tol && !bsOff.some(x => Math.abs(x.A - A.value) < 1 && Math.abs(x.rhs - rhs) < 1)) bsOff.push({ label: A.asOf ? monthLabel(A.asOf) : 'the latest date', A: A.value, rhs, tol, cites: [A.src, LE ? LE.src : Li.src, LE ? null : Eq.src].filter(Boolean) }); }
+    /* the side whose own lines do not add up to its total is the likely place of the error */
+    const sideNotes = dataChecks.filter(c => c.status === 'warn' && /current (assets|liabilities)/i.test(c.text) && /tie|add/i.test(c.text)).map(c => c.text);
+    if (bsDates.length || (A && rhs != null)) F('C28', 'Controls & data integrity', bsOff.length ? SEV_MAX(...bsOff.map(x => M ? sevBySize(x.A - x.rhs, M.reported) : 'Medium')) : null, 'Balance sheet does not balance',
+      bsOff.length ? bsOff.map(x => `At ${x.label}, total assets are ${fmtUSD(x.A)} but liabilities and equity are ${fmtUSD(x.rhs)}, ${fmtUSD(Math.abs(x.A - x.rhs))} apart`).join('; ') + `. More than rounding can explain.${sideNotes.length ? ' ' + sideNotes.join(' ') : ''} Ask for a corrected balance sheet.` : 'The balance sheet balances at every date given, within rounding.',
+      { metric: `${bsOff.length} dates`, cites: bsOff.flatMap(x => x.cites), issues: bsOff.map(x => ({ per: x.label, cites: x.cites })) }); }
   if (SM && SM.basis && !L) { const g = SM.pl.gp && SM.pl.gp[SM.basis], r = SM.pl.revenue && SM.pl.revenue[SM.basis], c = SM.pl.cogs && SM.pl.cogs[SM.basis];
-    if (g && r && c) dataChecks.push(Math.abs(g.v - (r.v - c.v)) <= Math.max(1, Math.abs(r.v) * 0.005) ? { status: 'ok', text: 'Gross profit equals revenue less cost of revenue.', src: g.src } : { status: 'warn', text: `Gross profit ${fmtUSD(g.v)} does not equal revenue less cost of revenue (${fmtUSD(r.v - c.v)}).`, src: g.src }); }
+    if (g && r && c) dataChecks.push(Math.abs(g.v - (r.v - c.v)) <= Math.max(1, precOfPl(g) + precOfPl(r) + precOfPl(c)) ? { status: 'ok', text: 'Gross profit equals revenue less cost of revenue.', src: g.src } : { status: 'warn', text: `Gross profit ${fmtUSD(g.v)} does not equal revenue less cost of revenue (${fmtUSD(r.v - c.v)}).`, src: g.src }); }
   if (L && M && M.revenue) { const d = Math.abs(M.revenue - L.T.Revenue) / Math.max(1, Math.abs(L.T.Revenue)); if (d > 0.5) dataChecks.push({ status: 'warn', text: `Revenue in the documents (${fmtUSD(M.revenue)}) and the ledger (${fmtUSD(L.T.Revenue)}) differ by more than half. Check the units of the statements.`, src: M.revenueSrc }); }
 
   /* balance sheet position for the bridge */
@@ -4778,11 +5073,13 @@ function buildRecord(docs, mandate, S0, dec, rv) {
   if (pos && pos.source === 'statements' && !L) { const lv = l => l.v * (l.scale || l.units || l.pageUnits || l.docUnits || 1);
     const find = re => (X.loose || []).filter(l => re.test(String(l.label || '').trim()) && isFinite(l.v)).pop();
     const td = find(/^total (?:funded |financial )?(?:debt|indebtedness|borrowings)$/i), nd = find(/^net debt$/i);
-    const tie = (l, v, what) => { if (!l || v == null) return; const x = lv(l); const ok = Math.abs(Math.abs(x) - v) <= Math.max(1000, Math.abs(v) * 0.005);
+    /* within rounding: half the statement's unit for the schedule's figure and for each balance sheet line it adds */
+    const bsUnit = roundUnit(X.bsItems.map(i => i.value)); const nDebt = X.bsItems.filter(i => i.cls === 'Debt').length, nCash = X.bsItems.filter(i => i.cls === 'Cash').length;
+    const tie = (l, v, what) => { if (!l || v == null) return; const x = lv(l); const n = (what === 'net debt' ? nDebt + nCash : nDebt) + 1; const ok = Math.abs(Math.abs(x) - v) <= Math.max(1, bsUnit / 2 * n);
       dataChecks.push({ status: ok ? 'ok' : 'warn', text: ok ? `The debt schedule's ${what} of ${fmtUSD(Math.abs(x))} agrees with the balance sheet.` : `The debt schedule gives ${what} of ${fmtUSD(Math.abs(x))}; the balance sheet lines give ${fmtUSD(v)}. Check for a facility missing from one of them.`, src: l.src }); };
     tie(td, pos.debt, 'total debt'); tie(nd, pos.debt - pos.cash, 'net debt'); }
   if (NWH && NWM && !L) { const last = NWH.values[NWH.values.length - 1]; const op = (NWM.defs.find(x => x.id === 'operating') || {}).value;
-    if (last != null && op != null) { const ok = Math.abs(last - op) <= Math.max(1000, Math.abs(op) * 0.005);
+    if (last != null && op != null) { const ok = Math.abs(last - op) <= Math.max(1, roundUnit(X.bsItems.map(i => i.value)) / 2 * (X.bsItems.filter(i => i.cls === 'NWC asset' || i.cls === 'NWC liability').length + 1));
       dataChecks.push({ status: ok ? 'ok' : 'warn', text: ok ? `The working capital history in the documents agrees with the balance sheet: ${fmtUSD(last)} at ${NWH.periods[NWH.periods.length - 1]}.` : `The working capital history in the documents shows ${fmtUSD(last)} at ${NWH.periods[NWH.periods.length - 1]}; the balance sheet gives ${fmtUSD(op)} of operating working capital (current assets less cash, less current liabilities other than debt). Check which lines the history includes.`, src: NWH.src }); } }
   if (pos && pos.source === 'statements' && NWM) { const d = NWM.defs.find(x => x.id === S.nwcDef && x.value != null) || NWM.defs.find(x => x.id === 'deal');
     pos.nwcDef = d.id; pos.delivered = d.value; }
@@ -4821,15 +5118,15 @@ function buildRecord(docs, mandate, S0, dec, rv) {
     const hy = SM ? SM.periods.filter(p => p.type === 'H' && p.key !== 'LTM' && SM.pl.revenue && SM.pl.revenue[p.key]) : [];
     const g = hy.length >= 2 ? SM.pl.revenue[hy[hy.length - 1].key].v / SM.pl.revenue[hy[hy.length - 2].key].v - 1 : (L && L.revGrowth != null ? L.revGrowth : null);
     const mg = revenue ? diligence / revenue : null;
-    if (g != null && mg != null) saas.ruleOf40 = { value: g + mg, growth: g, margin: mg };
+    if (g != null && mg != null) saas.ruleOf40 = { value: g + mg, growth: g, margin: mg, srcs: [hy.length >= 2 ? SM.pl.revenue[hy[hy.length - 2].key].src : null, hy.length >= 2 ? SM.pl.revenue[hy[hy.length - 1].key].src : null, M && M.revenueSrc].filter(Boolean) };
     const cat = 'Revenue quality';
     if (saas.nrr) F('SA1', cat, saas.nrr.value < TH.nrrMin - 0.10 ? 'High' : saas.nrr.value < TH.nrrMin ? 'Medium' : null, 'Net revenue retention', `Net revenue retention is ${pct(saas.nrr.value)}${saas.nrr.value < TH.nrrMin ? `, below the firm's ${pct(TH.nrrMin)}: the existing customer base is shrinking in revenue terms` : ''}.`, { metric: pct(saas.nrr.value), cites: [saas.nrr.src] });
     { const gr = saas.grr ? saas.grr.value : null, ch = saas.churn ? saas.churn.value : null;
       if (gr != null || ch != null) { const badG = gr != null && gr < TH.grrMin, badC = ch != null && ch > TH.churnMax; const sev2 = (gr != null && gr < TH.grrMin - 0.10) || (ch != null && ch > TH.churnMax + 0.10) ? 'High' : badG || badC ? 'Medium' : null;
         F('SA2', cat, sev2, 'Gross retention and churn', [gr != null ? `Gross revenue retention is ${pct(gr)}` : '', ch != null ? `annual churn is ${pct(ch)}${saas.churn.note ? ' (' + saas.churn.note + ')' : ''}` : ''].filter(Boolean).join('; ') + '.', { metric: gr != null ? pct(gr) : pct(ch), cites: [saas.grr && saas.grr.src, saas.churn && saas.churn.src].filter(Boolean) }); } }
-    if (saas.ruleOf40) F('SA3', cat, saas.ruleOf40.value < 0.20 ? 'Medium' : saas.ruleOf40.value < TH.ruleOf40 ? 'Low' : null, 'Rule of 40', `Revenue growth of ${pct(saas.ruleOf40.growth)} plus a diligence-adjusted EBITDA margin of ${pct(saas.ruleOf40.margin)} gives ${pct(saas.ruleOf40.value)}, against the firm's ${pct(TH.ruleOf40)}.`, { metric: pct(saas.ruleOf40.value) });
+    if (saas.ruleOf40) F('SA3', cat, saas.ruleOf40.value < 0.20 ? 'Medium' : saas.ruleOf40.value < TH.ruleOf40 ? 'Low' : null, 'Rule of 40', `Revenue growth of ${pct(saas.ruleOf40.growth)} plus a diligence-adjusted EBITDA margin of ${pct(saas.ruleOf40.margin)} gives ${pct(saas.ruleOf40.value)}, against the firm's ${pct(TH.ruleOf40)}.`, { metric: pct(saas.ruleOf40.value), cites: saas.ruleOf40.srcs || [] });
     if (saas.arr && revenue) { const r = saas.arr.value / revenue; const rc = factsOf('recurring')[0]; const low = rc && saas.arr.value < revenue * rc.pct * 0.8;
-      F('SA4', cat, r > 1.5 && !(saas.ruleOf40 && saas.ruleOf40.growth > 0.4) || low ? 'Medium' : null, 'ARR vs revenue', `ARR of ${fmtUSD(saas.arr.value)} is ${r.toFixed(2)}x ${periodLabel} revenue of ${fmtUSD(revenue)}${low ? `, below the ${pct(rc.pct)} of revenue stated as recurring` : ''}.`, { metric: r.toFixed(2) + 'x', cites: [saas.arr.src] }); }
+      F('SA4', cat, r > 1.5 && !(saas.ruleOf40 && saas.ruleOf40.growth > 0.4) || low ? 'Medium' : null, 'ARR vs revenue', `ARR of ${fmtUSD(saas.arr.value)} is ${r.toFixed(2)}x ${periodLabel} revenue of ${fmtUSD(revenue)}${low ? `, below the ${pct(rc.pct)} of revenue stated as recurring` : ''}.`, { metric: r.toFixed(2) + 'x', cites: [saas.arr.src, M && M.revenueSrc, low ? rc.src : null].filter(Boolean) }); }
   }
   /* the firm's rule policy: rules switched off, severities set by the firm, and a materiality floor */
   findings.forEach(f => { const p = FIRM.rules[f.id] || {};
@@ -4843,20 +5140,34 @@ function buildRecord(docs, mandate, S0, dec, rv) {
     if (citeTally.moves.length) dataChecks.push({ status: 'fixed', text: `Citations corrected: ${citeTally.moves.slice(0, 6).join('; ')}${citeTally.moves.length > 6 ? `; and ${citeTally.moves.length - 6} more` : ''}.` });
     if (held.length) dataChecks.push({ status: 'warn', text: `${held.length} possible risk${held.length === 1 ? ' is' : 's are'} held back until verified, not stated: ${held.map(f => `${f.id} ${f.title} (${f.verify.why[0]})`).join('; ')}.` }); }
   /* risk scores and the pre-LOI confidence score */
+  /* one wrong figure, one count: when every problem an arithmetic finding reports cites a line that a finding already
+     counted also cites, the finding is still shown, names the finding it repeats, and does not count again in the score */
+  { const ORDER = ['C05', 'C04', 'C26', 'C28', 'C30', 'C29', 'C03', 'C13', 'C27', 'C22', 'C16']; const ck = c => c ? [c.d, c.t, c.p, c.l, c.s, c.r, c.b, c.c1].join('|') : null;
+    const counted = [];
+    findings.filter(f => f.severity && ORDER.includes(f.id)).sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id)).forEach(f => {
+      /* a line together with its period: a table row is cited once for all its columns, and its FY2025 and LTM figures are different figures */
+      const iss = (f.issues && f.issues.length ? f.issues : [{ cites: f.cites }]).map(x => new Set((x.cites || []).map(c => { const k = ck(c); return k ? k + '#' + (x.per || '?') : null; }).filter(Boolean))).filter(x => x.size);
+      const dup = new Set(); const all = iss.length && iss.every(k => { const hit = counted.filter(c => [...k].some(x => c.keys.has(x))); hit.forEach(c => dup.add(c.id)); return hit.length > 0; });
+      if (all) { f.countedWith = [...dup]; f.text += ` This is the same figure as finding ${f.countedWith.join(' and ')}, so it is counted once.`; }
+      else iss.forEach(k => counted.push({ id: f.id, keys: k })); }); }
   const fired = findings.filter(f => f.severity).sort((a, b) => SEV_PEN[b.severity] - SEV_PEN[a.severity] || (a.id < b.id ? -1 : 1));
   /* a test held back for verification has not passed: it is not counted as tested until its evidence checks out */
   const covered = c => findings.some(f => f.category === c && !f.held);
   const risk = CATS_RISK.filter(covered).map(c => {
-    const fs = fired.filter(f => f.category === c); const pen = fs.reduce((s, f) => s + SEV_PEN[f.severity], 0);
+    const fs = fired.filter(f => f.category === c); const pen = fs.reduce((s, f) => s + (f.countedWith ? 0 : SEV_PEN[f.severity]), 0);
     return { cat: c, score: Math.max(0, 100 - pen), penalty: pen, findings: fs, tested: findings.filter(f => f.category === c && !f.held).length, toVerify: findings.filter(f => f.category === c && f.held).length, weight: FIRM.weights && FIRM.weights[W_KEY[c]] != null ? FIRM.weights[W_KEY[c]] : CAT_W[c] };
   });
   const wsum = risk.reduce((s, r) => s + r.weight, 0) || 1;
   const confidence = Math.round(risk.reduce((s, r) => s + r.score * r.weight, 0) / wsum);
   // a score is only meaningful when enough of the record could be tested: an EBITDA figure and at least three risk areas
   const coverage = risk.length; const evidenceOK = (diligence != null || reported != null) && coverage >= 3;
-  const highs = fired.filter(f => f.severity === 'High');
+  const highs = fired.filter(f => f.severity === 'High' && !f.countedWith);
   // any open high-severity finding is a condition, so a deal with one cannot be a clean Go
-  const verdict = !evidenceOK ? 'Limited evidence' : confidence >= 75 ? (highs.length ? 'Proceed with conditions' : 'Go') : confidence >= 50 ? 'Proceed with conditions' : 'Not ready';
+  /* figures that do not tie (a balance sheet that does not balance, an LTM that does not cross-foot, a total that does not
+     add up) are resolved before a clean recommendation: any open Medium or High data-integrity finding holds the verdict
+     at "Proceed with conditions", with the fix listed as a condition */
+  const dataOpen = fired.filter(f => f.category === 'Controls & data integrity' && (f.severity === 'High' || f.severity === 'Medium') && !f.countedWith);
+  const verdict = !evidenceOK ? 'Limited evidence' : confidence >= 75 ? (highs.length || dataOpen.length ? 'Proceed with conditions' : 'Go') : confidence >= 50 ? 'Proceed with conditions' : 'Not ready';
 
   /* issues, owners, actions */
   const owners = mandate.owners || {};
@@ -4945,6 +5256,7 @@ function reviewList(R, docs) {
     const cs = []; d.pages.filter(p => p.ocrPics).forEach(p => p.lines.filter(l => l.ocr && /\d/.test(l.text)).slice(0, 3).forEach(l => cs.push({ d: d.id, t: 'pdf', p: p.n, l: l.n })));
     add(d.id, 'check', `${d.name}: a table on page${d.ocrPics.pages.length === 1 ? '' : 's'} ${d.ocrPics.pages.join(', ')} is a picture rather than text, and was read with text recognition (average confidence ${d.ocrPics.confidence}%). Text recognition can misread a digit or drop a line, so check the figures marked "scan" against the page.`, cs); });
   /* charts it recognized but could not read: a "check" where no table gives the same figures, otherwise for information */
+  ((R.X && R.X.facts) || []).filter(f => f.kind === 'hdrTwoWays').forEach(f => add(f.src && f.src.d, f.settled ? 'info' : 'check', f.text, [f.src]));
   ((R.X && R.X.chartSkipped) || []).forEach(c => { const dn = ((docs || []).find(d => d.id === c.doc) || {}).name || 'The document';
     const SM = R.SM; const covered = SM && SM.pl[c.metric] && Object.values(SM.pl[c.metric]).some(o => o && !o.computed && o.src && !(R.X.chartUsed || []).some(u => (u.srcs || []).some(a => citeKey(a) === citeKey(o.src))));
     add(c.doc, covered ? 'info' : 'check', `${dn}: the chart "${c.title}" on page ${c.page} was not read, because ${c.why}. ${covered ? 'A table gives the same measure, and its figures are used.' : 'No table gives these figures, so they are not in the analysis; check the chart against the page.'}`, [c.src]); });
@@ -5579,6 +5891,14 @@ const NEXT_STEP = {
   R13: 'Set the peg and a collar in the purchase agreement.',
   R14: 'Remove reversed invoices from LTM revenue; test cut-off at each period end.',
   R15: 'Exclude non-operating income from the EBITDA basis.',
+  R16: 'Ask what caused the write-offs or storm costs; approve them as add-backs only if they are shown to be unusual.',
+  C25: 'Ask the seller what each unrecognized add-back is and for its support.',
+  C26: 'Ask the seller which figure is right and for a corrected table.',
+  C27: 'Ask the seller which figure is right: the growth rate or the figures it describes.',
+  C28: 'Require a corrected balance sheet before relying on working capital, debt or cash.',
+  C29: 'Ask how the LTM figures were built and for the monthly results behind them.',
+  C30: 'Ask which cash figure is right and for the bank statements at that date.',
+  C31: 'Confirm with the seller which columns are actual before relying on them.',
   C01: 'Require a support schedule for every add-back.',
   C02: 'Exclude pro forma items from the price basis or move them into an earn-out.',
   C03: "Require the seller's advisor to correct the stated Adjusted EBITDA.",
@@ -5814,7 +6134,7 @@ function marketView(R) {
    Low findings stay in the risk sections. */
 function condFindings(R) {
   const rank = { High: 0, Medium: 1 };
-  return (R.fired || []).filter(f => f.severity in rank).sort((a, b) => rank[a.severity] - rank[b.severity]);
+  return (R.fired || []).filter(f => f.severity in rank && !f.countedWith).sort((a, b) => rank[a.severity] - rank[b.severity]);
 }
 /* Each condition is the action required before moving forward (not the risk itself);
    findings that call for the same action are listed once. */
